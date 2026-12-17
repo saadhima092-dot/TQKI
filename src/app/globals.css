@@ -1,0 +1,195 @@
+@import "tailwindcss";
+
+:root {
+  --surface-canvas: #f8fafc;
+  --surface-glass: rgba(255, 255, 255, 0.76);
+  --surface-glass-strong: rgba(255, 255, 255, 0.9);
+  --navy-deep: #0f172a;
+  --navy-muted: #1e293b;
+  --teal-medical: #0d9488;
+  --teal-medical-hover: #0f766e;
+  --teal-soft: #ccfbf1;
+  --trauma-coral: #dc2626;
+  --trauma-coral-soft: #fef2f2;
+  --border-subtle: rgba(226, 232, 240, 0.9);
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+}
+
+@theme inline {
+  --color-background: var(--surface-canvas);
+  --color-foreground: var(--text-primary);
+  --color-navy: var(--navy-deep);
+  --color-teal: var(--teal-medical);
+  --color-teal-hover: var(--teal-medical-hover);
+  --color-teal-soft: var(--teal-soft);
+  --color-coral: var(--trauma-coral);
+  --color-coral-soft: var(--trauma-coral-soft);
+  --font-display: var(--font-cairo), var(--font-ibm-plex-arabic), sans-serif;
+  --font-sans: var(--font-ibm-plex-arabic), var(--font-cairo), sans-serif;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+body {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(at 85% 8%, rgba(13, 148, 136, 0.07) 0px, transparent 52%),
+    radial-gradient(at 10% 25%, rgba(15, 23, 42, 0.045) 0px, transparent 50%),
+    radial-gradient(at 60% 90%, rgba(13, 148, 136, 0.05) 0px, transparent 48%);
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font-family: var(--font-ibm-plex-arabic), system-ui, sans-serif;
+  line-height: 1.65;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-heading {
+  font-family: var(--font-cairo), var(--font-ibm-plex-arabic), system-ui, sans-serif;
+  letter-spacing: 0;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Luxury Framer-style Glassmorphism cards */
+.glass-card {
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 12px 32px -12px rgba(15, 23, 42, 0.06);
+}
+
+.glass-card-strong {
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(226, 232, 240, 0.95);
+  box-shadow:
+    0 4px 12px -2px rgba(15, 23, 42, 0.04),
+    0 20px 44px -16px rgba(15, 23, 42, 0.09);
+}
+
+.ambient-shadow {
+  box-shadow: 0 8px 28px -10px rgba(15, 23, 42, 0.07);
+}
+
+.elevated-shadow {
+  box-shadow: 0 20px 48px -14px rgba(15, 23, 42, 0.13);
+}
+
+/* Subtle architectural grid overlay for hero/3D stage */
+.medical-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Modern Web Guidance: accessible focus ring */
+:focus-visible {
+  outline: 2.5px solid var(--teal-medical);
+  outline-offset: 2px;
+}
+
+/* Modern Web Guidance: native modal <dialog> scroll containment without body overflow lock */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+}
+
+dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Modern Web Guidance: container-query responsive table */
+.ortho-table-region {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.ortho-table-region table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.ortho-table-region thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+@container (width < 620px) {
+  .ortho-responsive-table,
+  .ortho-responsive-table thead,
+  .ortho-responsive-table tbody,
+  .ortho-responsive-table tr,
+  .ortho-responsive-table th,
+  .ortho-responsive-table td {
+    display: block;
+  }
+
+  .ortho-responsive-table thead {
+    display: none;
+  }
+
+  .ortho-responsive-table tbody tr {
+    margin-block-end: 0.875rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 1rem;
+    padding: 0.875rem;
+    background: rgba(255, 255, 255, 0.92);
+  }
+
+  .ortho-responsive-table tbody td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 700;
+    color: #334155;
+    margin-inline-end: 0.35rem;
+  }
+}
+
+/* Dedicated print styles for Ordonnance / Prescription & Financial Reports */
+@media print {
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-surface {
+    display: block !important;
+    border: 1.5px solid #0f172a !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+}
