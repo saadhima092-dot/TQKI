@@ -208,7 +208,7 @@ export function getDb(): DatabaseSync {
           uid: "staff-doctor-1",
           email: "doctor@ortho-clinic.sa",
           password: "Doctor@2026",
-          displayName: "د. طارق المنصور",
+          displayName: "د. عمار فلاح",
           role: "doctor",
         },
         {

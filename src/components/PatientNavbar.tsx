@@ -35,7 +35,7 @@ export function PatientNavbar() {
         <Link
           href="/"
           className="flex items-center gap-3 group shrink-0"
-          aria-label="العودة إلى الصفحة الرئيسية لعيادة د. طارق المنصور"
+          aria-label="العودة إلى الصفحة الرئيسية لعيادة د. عمار فلاح"
         >
           <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F172A] to-[#0D9488] text-white flex items-center justify-center shadow-sm transition-transform duration-300 group-hover:scale-105">
             <BoneIcon className="w-5 h-5" />

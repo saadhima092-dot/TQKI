@@ -414,7 +414,7 @@ export default function PatientPortalHomePage() {
                 </div>
                 <div className="flex-1 min-h-[290px] bg-slate-100">
                   <iframe
-                    title="خريطة موقع عيادة د. طارق المنصور لطب العظام"
+                    title="خريطة موقع عيادة د. عمار فلاح لطب العظام"
                     src="https://www.openstreetmap.org/export/embed.html?bbox=46.662%2C24.705%2C46.688%2C24.722&layer=mapnik&marker=24.7136%2C46.6753"
                     className="w-full h-full min-h-[290px] border-0"
                     loading="lazy"

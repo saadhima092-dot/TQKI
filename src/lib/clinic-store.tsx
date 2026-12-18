@@ -43,6 +43,7 @@ import {
   getInitialPrescriptions,
   getTodayISO,
   HISTORICAL_MONTHS,
+  SSR_STATIC_DATE,
 } from "./seed-data";
 
 const CHANNEL_NAME = "orthopedic_clinic_sqlite_realtime_sync";
@@ -183,11 +184,11 @@ interface ClinicContextValue {
 
 function buildFallbackInitialState(): ClinicSnapshotState {
   return {
-    appointments: getInitialAppointments(),
+    appointments: getInitialAppointments(SSR_STATIC_DATE),
     patients: getInitialPatients(),
     prescriptions: getInitialPrescriptions(),
-    expenses: getInitialExpenses(),
-    incomes: getInitialIncomes(),
+    expenses: getInitialExpenses(SSR_STATIC_DATE),
+    incomes: getInitialIncomes(SSR_STATIC_DATE),
     historicalMonths: HISTORICAL_MONTHS,
     inventory: getInitialInventory(),
     clinicSettings: DEFAULT_CLINIC_SETTINGS,
@@ -525,7 +526,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   );
 
   const queueMetrics = useMemo<LiveQueueMetrics>(() => {
-    const today = getTodayISO();
+    const today = hydrated ? getTodayISO() : SSR_STATIC_DATE;
     const todayActive = state.appointments.filter(
       (a) => a.date === today && a.status !== "ملغى"
     );
@@ -570,10 +571,10 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       completedCount,
       estimatedWaitMinutes,
     };
-  }, [state.appointments, state.queueOverrides]);
+  }, [hydrated, state.appointments, state.queueOverrides]);
 
   const rawFinanceTotals = useMemo(() => {
-    const today = getTodayISO();
+    const today = hydrated ? getTodayISO() : SSR_STATIC_DATE;
     const currentMonthPrefix = today.slice(0, 7);
 
     const todayAptIncome = state.appointments
@@ -610,7 +611,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       expensesSum,
       currentMonthPrefix,
     };
-  }, [state.appointments, state.expenses, state.incomes]);
+  }, [hydrated, state.appointments, state.expenses, state.incomes]);
 
   const financialMetrics = useMemo<FinancialMetrics>(() => {
     const fOv = state.financialOverrides;

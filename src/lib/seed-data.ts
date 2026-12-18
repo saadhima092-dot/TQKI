@@ -15,8 +15,8 @@ import {
 } from "./types";
 
 export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
-  doctorName: "د. طارق المنصور",
-  clinicName: "عيادة د. طارق المنصور لطب العظام والكسور",
+  doctorName: "د. عمار فلاح",
+  clinicName: "عيادة د. عمار فلاح لطب العظام والكسور",
   subspecialty: "استشاري جراحة العظام والمفاصل والكسور وإصابات الملاعب",
   licenseNumber: "ترخيص وزارة الصحة رقم 48291-ع",
   emergencyPhone: "0123-456-789",
@@ -68,8 +68,10 @@ export function getVisitPriceFromSettings(
   }
 }
 
-export function getInitialIncomes(): ClinicIncome[] {
-  const today = getTodayISO();
+export const SSR_STATIC_DATE = "2026-01-01";
+
+export function getInitialIncomes(todayOverride?: string): ClinicIncome[] {
+  const today = todayOverride ?? getTodayISO();
   return [
     {
       id: "inc-1",
@@ -89,8 +91,8 @@ export function getInitialIncomes(): ClinicIncome[] {
 }
 
 export const CLINIC_INFO = {
-  doctorName: "د. طارق المنصور",
-  clinicName: "عيادة د. طارق المنصور لطب العظام والكسور",
+  doctorName: "د. عمار فلاح",
+  clinicName: "عيادة د. عمار فلاح لطب العظام والكسور",
   subspecialty: "استشاري جراحة العظام والمفاصل والكسور وإصابات الملاعب",
   licenseNumber: "ترخيص وزارة الصحة رقم 48291-ع",
   emergencyPhone: "0123-456-789",
@@ -392,8 +394,8 @@ export function getInitialPatients(): PatientEHR[] {
   ];
 }
 
-export function getInitialAppointments(): Appointment[] {
-  const today = getTodayISO();
+export function getInitialAppointments(todayOverride?: string): Appointment[] {
+  const today = todayOverride ?? getTodayISO();
   return [
     {
       id: "apt-13",
@@ -546,8 +548,8 @@ export function getInitialPrescriptions(): Prescription[] {
   ];
 }
 
-export function getInitialExpenses(): ClinicExpense[] {
-  const ym = getTodayISO().slice(0, 7);
+export function getInitialExpenses(todayOverride?: string): ClinicExpense[] {
+  const ym = (todayOverride ?? getTodayISO()).slice(0, 7);
   return [
     {
       id: "exp-1",

@@ -7,6 +7,7 @@ import { useClinic } from "@/lib/clinic-store";
 import {
   getTodayISO,
   getVisitPriceFromSettings,
+  SSR_STATIC_DATE,
   VISIT_TYPES,
 } from "@/lib/seed-data";
 import { uploadRadiographFile } from "@/lib/storage-upload";
@@ -54,25 +55,27 @@ const ARABIC_MONTHS = [
   "ديسمبر",
 ];
 
-function buildUpcomingDays(count = 7) {
-  const base = new Date();
+function buildUpcomingDays(count = 7, startIso = SSR_STATIC_DATE) {
+  const [y0, m0, d0] = startIso.split("-").map(Number);
+  const base = new Date(Date.UTC(y0, (m0 || 1) - 1, d0 || 1, 12, 0, 0));
   return Array.from({ length: count }, (_, idx) => {
     const d = new Date(base);
-    d.setDate(base.getDate() + idx);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const dayNum = String(d.getDate()).padStart(2, "0");
+    d.setUTCDate(base.getUTCDate() + idx);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dayNum = String(d.getUTCDate()).padStart(2, "0");
     const iso = `${y}-${m}-${dayNum}`;
-    const isFriday = d.getDay() === 5;
-    const dayName = idx === 0 ? "اليوم" : ARABIC_DAYS[d.getDay()];
-    const fullLabel = `${ARABIC_DAYS[d.getDay()]} ${d.getDate()} ${
-      ARABIC_MONTHS[d.getMonth()]
-    }`;
+    const dow = d.getUTCDay();
+    const monthIdx = d.getUTCMonth();
+    const dateNumber = d.getUTCDate();
+    const isFriday = dow === 5;
+    const dayName = idx === 0 ? "اليوم" : ARABIC_DAYS[dow];
+    const fullLabel = `${ARABIC_DAYS[dow]} ${dateNumber} ${ARABIC_MONTHS[monthIdx]}`;
     return {
       iso,
       dayName,
-      dayNumber: d.getDate(),
-      monthName: ARABIC_MONTHS[d.getMonth()],
+      dayNumber: dateNumber,
+      monthName: ARABIC_MONTHS[monthIdx],
       fullLabel,
       isFriday,
     };
@@ -88,13 +91,22 @@ export function SmartBookingSection({
   preselectedVisitType,
   preselectedSite,
 }: SmartBookingProps) {
-  const { appointments, clinicSettings, getAvailableSlots, bookAppointment } =
-    useClinic();
-  const upcomingDays = useMemo(() => buildUpcomingDays(7), []);
+  const {
+    hydrated,
+    appointments,
+    clinicSettings,
+    getAvailableSlots,
+    bookAppointment,
+  } = useClinic();
+  const baseIso = hydrated ? getTodayISO() : SSR_STATIC_DATE;
+  const upcomingDays = useMemo(
+    () => buildUpcomingDays(7, baseIso),
+    [baseIso]
+  );
 
   const firstOpenDay = useMemo(
-    () => upcomingDays.find((d) => !d.isFriday)?.iso ?? getTodayISO(),
-    [upcomingDays]
+    () => upcomingDays.find((d) => !d.isFriday)?.iso ?? baseIso,
+    [baseIso, upcomingDays]
   );
 
   const [visitType, setVisitType] = useState<VisitType>("كشف جديد");
@@ -112,6 +124,15 @@ export function SmartBookingSection({
   const [confirmedTicket, setConfirmedTicket] = useState<Appointment | null>(
     null
   );
+
+  useEffect(() => {
+    if (
+      hydrated &&
+      !upcomingDays.some((d) => d.iso === selectedDate && !d.isFriday)
+    ) {
+      setSelectedDate(firstOpenDay);
+    }
+  }, [firstOpenDay, hydrated, selectedDate, upcomingDays]);
 
   useEffect(() => {
     if (preselectedVisitType) setVisitType(preselectedVisitType);
