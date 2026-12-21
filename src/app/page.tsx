@@ -2,10 +2,10 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
 import { PatientNavbar } from "@/components/PatientNavbar";
 import { SpecialtySvg } from "@/components/OrthoIcons";
-import { Ortho3DStage } from "@/components/Ortho3DStage";
 import {
   FadeSlideCard,
   LUXURY_EASE,
@@ -13,6 +13,28 @@ import {
 } from "@/components/MotionPrimitives";
 import { useClinic } from "@/lib/clinic-store";
 import { getClinicStatusMeta, SPECIALTIES } from "@/lib/seed-data";
+
+const Ortho3DStage = dynamic(
+  () => import("@/components/Ortho3DStage").then((m) => m.Ortho3DStage),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        className="w-full h-[460px] sm:h-[540px] md:h-[580px] rounded-[28px] glass-card border border-slate-200/80 flex flex-col items-center justify-center gap-3 text-center p-6"
+        aria-busy="true"
+        aria-label="جارٍ تحميل النموذج التشريحي ثلاثي الأبعاد"
+      >
+        <div className="w-12 h-12 rounded-full border-4 border-[#CCFBF1] border-t-[#0D9488] animate-spin" />
+        <p className="font-heading text-sm font-bold text-[#0F172A]">
+          جارٍ تجهيز النموذج التشريحي ثلاثي الأبعاد...
+        </p>
+        <span className="text-xs text-[#64748B]">
+          مفصل الركبة 3D • العمود الفقري L1–L5
+        </span>
+      </div>
+    ),
+  }
+);
 
 export default function PatientPortalHomePage() {
   const { queueMetrics, clinicSettings } = useClinic();
@@ -512,10 +534,12 @@ export default function PatientPortalHomePage() {
               aria-label="العودة إلى أعلى الصفحة"
             >
               <img
-                src="/images/logo.png"
+                src="/images/logo.webp"
                 alt="Dr. Fellah Amar — Chirurgie orthopédique"
-                width={720}
-                height={335}
+                width={420}
+                height={195}
+                loading="lazy"
+                decoding="async"
                 className="h-14 w-auto object-contain"
               />
             </Link>
