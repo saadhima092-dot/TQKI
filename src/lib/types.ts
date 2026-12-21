@@ -1,181 +1,236 @@
-export type VisitType =
-  | "كشف جديد"
-  | "مراقبة بعد الجبس/العملية"
-  | "قراءة أشعة"
-  | "استشارة"
-  | "حالة كسر طارئة";
+export type StaffRole = "doctor" | "secretary";
+
+export type ClinicStatus = "open" | "break" | "closed";
 
 export type QueueStatus =
   | "في الانتظار"
   | "داخل الفحص"
+  | "بانتظار الدفع"
   | "تم الفحص"
   | "غائب"
-  | "ملغى";
+  | "ملغى"
+  | "دين مسجل";
 
-export type StaffRole = "doctor" | "secretary";
+export type ServiceCategory = "visit" | "acte";
 
-export type ExpenseCategory =
-  | "رواتب"
-  | "إيجار"
-  | "مستلزمات الجبس والضمادات"
-  | "صيانة الأجهزة";
-
-export type IncomeCategory = "كشفية" | "تجبير" | "حقن" | "عملية";
-
-export type AnatomicalSite =
-  | "الكتف والترقوة"
-  | "الساعد والرسغ"
-  | "العمود الفقري القطني"
-  | "الفقرات العنقية"
-  | "مفصل الورك والحوض"
-  | "مفصل الركبة والأربطة"
-  | "الكاحل والقدم";
-
-export interface UploadedRadiograph {
-  id: string;
-  name: string;
-  mimeType: string;
-  url: string;
-  stage: "قبل العلاج" | "بعد العلاج" | "مرفق الحجز";
-  uploadedAt: string;
-}
-
-export interface Appointment {
-  id: string;
-  serialNumber: string;
-  queueNumber: number;
-  patientId: string;
-  patientName: string;
-  patientPhone: string;
-  visitType: VisitType;
-  date: string; // YYYY-MM-DD
-  time: string; // e.g. "10:00 ص"
-  status: QueueStatus;
-  fee: number;
-  paid: boolean;
-  isEmergency?: boolean;
-  complaint: string;
-  injurySite: AnatomicalSite;
-  reminder24h: boolean;
-  reminder2h: boolean;
-  attachments: UploadedRadiograph[];
-  createdAt: string;
-}
-
-export interface PatientEHR {
-  id: string;
-  fullName: string;
-  phone: string;
-  age: number;
-  bloodType: string;
-  chronicDiseases: string[];
-  drugAllergies: string[];
-  injurySite: AnatomicalSite;
-  clinicalNotes: string;
-  rehabInstructions: string[];
-  xrayBeforeUrl: string;
-  xrayBeforeDate: string;
-  xrayAfterUrl: string;
-  xrayAfterDate: string;
-  updatedAt: string;
-}
-
-export interface PrescriptionItem {
-  id: string;
-  medicationName: string;
-  category:
-    | "مسكنات"
-    | "مضادات التهاب"
-    | "مرخيات عضلات"
-    | "مكملات المفاصل وفيتامينات";
-  dosage: string;
-  duration: string;
-}
-
-export interface Prescription {
-  id: string;
-  patientId: string;
-  patientName: string;
-  patientPhone: string;
-  diagnosis: string;
-  items: PrescriptionItem[];
-  notes: string;
-  issuedAt: string;
-  doctorName: string;
-}
-
-export interface ClinicExpense {
-  id: string;
-  title: string;
-  category: ExpenseCategory;
-  amount: number;
-  date: string; // YYYY-MM-DD
-}
-
-export interface ClinicIncome {
-  id: string;
-  title: string;
-  category: IncomeCategory;
-  amount: number;
-  date: string; // YYYY-MM-DD
-}
-
-export interface MonthlyHistoricalMetric {
-  monthKey: string;
-  monthLabel: string;
-  revenue: number;
-  expenses: number;
-  netProfit: number;
-  patientsCount: number;
-}
-
-export interface InventoryItem {
-  id: string;
-  name: string;
-  unit: string;
-  quantity: number;
-  minThreshold: number;
-  maxCapacity: number;
-  lastRestocked: string;
-}
+export type ExpenseType = "fixed" | "variable";
 
 export interface StaffSession {
   uid: string;
-  email: string;
+  username: string;
   displayName: string;
   role: StaffRole;
 }
 
+export interface ServiceItem {
+  id: string;
+  code: string;
+  nameAr: string;
+  nameFr: string;
+  category: ServiceCategory;
+  price: number;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface PatientSummary {
+  id: string;
+  fullName: string;
+  phone: string;
+  age: number | null;
+  notes: string;
+  lastVisitDate: string | null;
+  daysSinceLastVisit: number | null;
+  isWithinControlWindow: boolean;
+  totalDebt: number;
+  visitsCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VisitServiceLine {
+  id: string;
+  visitId: string;
+  serviceId: string;
+  serviceName: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+}
+
+export interface PaymentRecord {
+  id: string;
+  visitId: string;
+  patientId: string;
+  patientName?: string;
+  amount: number;
+  paymentDate: string;
+  paymentType: "visit_payment" | "debt_repayment";
+  note: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface VisitRecord {
+  id: string;
+  queueNumber: number;
+  sortOrder: number;
+  patientId: string;
+  patientName: string;
+  patientPhone: string;
+  patientAge: number | null;
+  visitDate: string;
+  visitTypeCode: string;
+  visitTypeName: string;
+  status: QueueStatus;
+  isUrgent: boolean;
+  isControl: boolean;
+  complaint: string;
+  basePrice: number;
+  actesTotal: number;
+  totalAmount: number;
+  paidAmount: number;
+  debtAmount: number;
+  services: VisitServiceLine[];
+  patientPriorDebt: number;
+  patientWithinControlWindow: boolean;
+  patientLastVisitDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DebtItem {
+  visitId: string;
+  patientId: string;
+  patientName: string;
+  patientPhone: string;
+  visitDate: string;
+  visitTypeName: string;
+  complaint: string;
+  isManualDebt: boolean;
+  isSettled: boolean;
+  recordedBy: string;
+  totalAmount: number;
+  paidAmount: number;
+  debtAmount: number;
+  servicesSummary: string;
+  payments: PaymentRecord[];
+}
+
+export interface PatientDebtGroup {
+  patientId: string;
+  patientName: string;
+  patientPhone: string;
+  totalDebt: number;
+  unpaidVisits: DebtItem[];
+}
+
+export interface DailyClosingSummary {
+  date: string;
+  isClosed: boolean;
+  closingRecord: DailyClosingRecord | null;
+  completedVisitsCount: number;
+  waitingVisitsCount: number;
+  totalBilledToday: number;
+  newDebtsToday: number;
+  oldDebtRepaymentsToday: number;
+  expectedCash: number;
+  todayPayments: PaymentRecord[];
+}
+
+export interface DailyClosingRecord {
+  id: string;
+  closingDate: string;
+  completedVisitsCount: number;
+  totalBilledToday: number;
+  newDebtsToday: number;
+  oldDebtRepaymentsToday: number;
+  expectedCash: number;
+  actualCash: number;
+  variance: number;
+  note: string;
+  closedBy: string;
+  closedAt: string;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  title: string;
+  expenseType: ExpenseType;
+  category: string;
+  amount: number;
+  expenseDate: string;
+  monthKey: string;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface MonthlyChartPoint {
+  monthKey: string;
+  monthLabel: string;
+  incomeCash: number;
+  expensesTotal: number;
+  netProfit: number;
+  visitsCount: number;
+}
+
+export interface MonthlyFinanceReport {
+  monthKey: string; // YYYY-MM
+  totalCashCollected: number;
+  visitCashCollected: number;
+  debtRepaymentsCollected: number;
+  outstandingDebtsTotal: number;
+  totalExpenses: number;
+  fixedExpensesTotal: number;
+  variableExpensesTotal: number;
+  netProfit: number;
+  expenses: ExpenseRecord[];
+  monthlySeries: MonthlyChartPoint[];
+}
+
 export interface ClinicSettings {
+  clinicStatus: ClinicStatus;
   doctorName: string;
   clinicName: string;
   subspecialty: string;
   licenseNumber: string;
-  emergencyPhone: string;
+  phone: string;
+  landline: string;
   whatsappNumber: string;
   address: string;
   workingHoursWeekdays: string;
   workingHoursFriday: string;
+  googleMapsUrl: string;
+  googleMapsEmbedUrl: string;
   currency: string;
-  visitPrices: {
-    newVisit: number;
-    followUp: number;
-    xrayRead: number;
-    consultation: number;
-    emergency: number;
-  };
+  controlWindowDays: number;
+  avgMinutesPerVisit: number;
 }
 
-export interface QueueOverrides {
-  todayTotalOffset: number;
-  completedOffset: number;
-  currentExamOverride: number | null;
-  estimatedWaitOverride: number | null;
+export interface LiveQueueMetrics {
+  clinicStatus: ClinicStatus;
+  todayTotalRegistered: number;
+  currentExamQueueNumber: number | null;
+  currentExamVisitId: string | null;
+  waitingCount: number;
+  completedCount: number;
+  estimatedWaitMinutes: number;
 }
 
-export interface FinancialOverrides {
-  todayIncomeBase: number;
-  monthlyIncomeBase: number;
-  expensesAdjustment: number;
-  netProfitAdjustment: number;
+export interface PublicClinicPayload {
+  clinicSettings: ClinicSettings;
+  queueMetrics: LiveQueueMetrics;
+  serverDate: string;
+}
+
+export interface QueueLookupItem {
+  queueNumber: number;
+  patientNameMasked: string;
+  status: QueueStatus;
+  visitTypeName: string;
+  isUrgent: boolean;
+  isControl: boolean;
+  patientsAhead: number;
+  estimatedWaitMinutes: number;
 }

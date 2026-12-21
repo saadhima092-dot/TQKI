@@ -5,284 +5,260 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useState,
 } from "react";
 import {
-  AnatomicalSite,
-  Appointment,
-  ClinicExpense,
-  ClinicIncome,
   ClinicSettings,
-  ExpenseCategory,
-  FinancialOverrides,
-  IncomeCategory,
-  InventoryItem,
-  MonthlyHistoricalMetric,
-  PatientEHR,
-  Prescription,
-  PrescriptionItem,
-  QueueOverrides,
+  ClinicStatus,
+  DailyClosingRecord,
+  DailyClosingSummary,
+  DebtItem,
+  ExpenseType,
+  LiveQueueMetrics,
+  MonthlyFinanceReport,
+  PatientDebtGroup,
+  PatientSummary,
+  PublicClinicPayload,
   QueueStatus,
-  StaffRole,
+  ServiceItem,
   StaffSession,
-  UploadedRadiograph,
-  VisitType,
+  VisitRecord,
 } from "./types";
-import {
-  ALL_DAILY_TIME_SLOTS,
-  BASE_PRIOR_DAYS_MONTHLY_PATIENTS,
-  DEFAULT_CLINIC_SETTINGS,
-  DEFAULT_FINANCIAL_OVERRIDES,
-  DEFAULT_QUEUE_OVERRIDES,
-  getInitialAppointments,
-  getInitialExpenses,
-  getInitialIncomes,
-  getInitialInventory,
-  getInitialPatients,
-  getInitialPrescriptions,
-  getTodayISO,
-  HISTORICAL_MONTHS,
-  SSR_STATIC_DATE,
-} from "./seed-data";
+import { DEFAULT_CLINIC_SETTINGS, SSR_STATIC_DATE } from "./seed-data";
 
-const CHANNEL_NAME = "orthopedic_clinic_sqlite_realtime_sync";
-
-interface ClinicSnapshotState {
-  appointments: Appointment[];
-  patients: PatientEHR[];
-  prescriptions: Prescription[];
-  expenses: ClinicExpense[];
-  incomes: ClinicIncome[];
-  historicalMonths: MonthlyHistoricalMetric[];
-  inventory: InventoryItem[];
+export interface DashboardPayload {
+  serverDate: string;
   clinicSettings: ClinicSettings;
-  queueOverrides: QueueOverrides;
-  financialOverrides: FinancialOverrides;
-  nextQueueCounter: number;
-  nextSerialCounter: number;
-}
-
-export interface BookAppointmentInput {
-  patientName: string;
-  patientPhone: string;
-  visitType: VisitType;
-  date: string;
-  time: string;
-  complaint: string;
-  injurySite: AnatomicalSite;
-  attachments: UploadedRadiograph[];
-  isEmergency?: boolean;
-  paid?: boolean;
-}
-
-export interface LiveQueueMetrics {
-  todayTotalRegistered: number;
-  currentExamQueueNumber: number | null;
-  currentExamPatientName: string | null;
-  waitingCount: number;
-  completedCount: number;
-  estimatedWaitMinutes: number;
-}
-
-export interface FinancialMetrics {
-  todayIncome: number;
-  monthlyIncome: number;
-  totalMonthlyExpenses: number;
-  netMonthlyProfit: number;
-  profitMarginPct: number;
-  monthlyComparisonSeries: MonthlyHistoricalMetric[];
+  queueMetrics: LiveQueueMetrics;
+  services: ServiceItem[];
+  patients: PatientSummary[];
+  todayVisits: VisitRecord[];
+  debts: PatientDebtGroup[];
+  settledDebts: DebtItem[];
+  todayClosing: DailyClosingSummary;
+  dailyClosingsHistory: DailyClosingRecord[];
+  monthlyFinance: MonthlyFinanceReport | null;
 }
 
 interface ClinicContextValue {
   hydrated: boolean;
-  backendMode: "sqlite" | "firebase" | "local";
-  appointments: Appointment[];
-  patients: PatientEHR[];
-  prescriptions: Prescription[];
-  expenses: ClinicExpense[];
-  incomes: ClinicIncome[];
-  historicalMonths: MonthlyHistoricalMetric[];
-  inventory: InventoryItem[];
+  serverDate: string;
   clinicSettings: ClinicSettings;
-  queueOverrides: QueueOverrides;
-  financialOverrides: FinancialOverrides;
-  staffSession: StaffSession | null;
   queueMetrics: LiveQueueMetrics;
-  financialMetrics: FinancialMetrics;
-  getAvailableSlots: (date: string, excludeAppointmentId?: string) => string[];
-  bookAppointment: (input: BookAppointmentInput) => Promise<Appointment>;
-  updateAppointmentStatus: (
-    appointmentId: string,
-    status: QueueStatus
-  ) => Promise<void>;
-  toggleAppointmentPaid: (appointmentId: string) => Promise<void>;
-  rescheduleAppointment: (
-    appointmentId: string,
-    newDate: string,
-    newTime: string
-  ) => Promise<void>;
-  cancelAppointment: (appointmentId: string) => Promise<void>;
-  updateAppointmentReminders: (
-    appointmentId: string,
-    reminder24h: boolean,
-    reminder2h: boolean
-  ) => Promise<void>;
-  updatePatientEHR: (patient: PatientEHR) => Promise<void>;
-  addExpense: (input: {
-    title: string;
-    category: ExpenseCategory;
-    amount: number;
-    date: string;
-  }) => Promise<void>;
-  updateExpense: (expense: ClinicExpense) => Promise<void>;
-  deleteExpense: (expenseId: string) => Promise<void>;
-  addIncome: (input: {
-    title: string;
-    category: IncomeCategory;
-    amount: number;
-    date: string;
-  }) => Promise<void>;
-  updateIncome: (income: ClinicIncome) => Promise<void>;
-  deleteIncome: (incomeId: string) => Promise<void>;
-  updateHistoricalMonth: (metric: MonthlyHistoricalMetric) => Promise<void>;
-  setFinancialKPIOverride: (
-    field: "todayIncome" | "monthlyIncome" | "totalMonthlyExpenses" | "netMonthlyProfit",
-    targetValue: number
-  ) => Promise<void>;
-  setQueueManualMetrics: (input: {
-    todayTotalRegistered?: number;
-    completedCount?: number;
-    currentExamQueueNumber?: number | null;
-    estimatedWaitMinutes?: number | null;
-  }) => Promise<void>;
-  resetDailyQueueCounters: () => Promise<void>;
-  updateClinicSettings: (settings: ClinicSettings) => Promise<void>;
-  createPrescription: (input: {
-    patientId: string;
+  staffSession: StaffSession | null;
+  dashboard: DashboardPayload | null;
+  dashboardLoading: boolean;
+  refreshPublic: () => Promise<void>;
+  refreshDashboard: () => Promise<void>;
+  signInStaff: (input: {
+    mode: "password" | "pin";
+    username: string;
+    password?: string;
+    pin?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  signOutStaff: () => Promise<void>;
+  mutateClinic: (
+    body: Record<string, unknown>
+  ) => Promise<{ ok: boolean; error?: string; result?: unknown }>;
+  setClinicStatus: (
+    status: ClinicStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
+  addVisit: (input: {
+    patientId?: string;
     patientName: string;
     patientPhone: string;
-    diagnosis: string;
-    notes: string;
-    items: Omit<PrescriptionItem, "id">[];
-  }) => Promise<Prescription>;
-  adjustInventory: (itemId: string, delta: number) => Promise<void>;
-  addInventoryItem: (input: {
-    name: string;
-    unit: string;
-    quantity: number;
-    minThreshold: number;
-    maxCapacity: number;
-  }) => Promise<void>;
-  signInStaff: (
-    email: string,
-    password: string
+    patientAge?: number | null;
+    visitTypeCode?: string;
+    acteIds?: string[];
+    complaint?: string;
+    paidToday?: number;
+    frontOfQueue?: boolean;
+    isUrgent?: boolean;
+    isControl?: boolean;
+    paymentNote?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  confirmCheckoutPayment: (input: {
+    visitId: string;
+    paidNow: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateVisitStatus: (
+    visitId: string,
+    status: QueueStatus
   ) => Promise<{ ok: boolean; error?: string }>;
-  switchDemoRole: (role: StaffRole) => void;
-  signOutStaff: () => Promise<void>;
+  callNextPatient: (input?: {
+    visitTypeCode?: string;
+    acteIds?: string[];
+    finalAmount?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  reorderVisit: (
+    visitId: string,
+    direction: "up" | "down" | "front"
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateVisitServices: (
+    visitId: string,
+    visitTypeCode: string,
+    acteIds: string[]
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteVisit: (visitId: string) => Promise<{ ok: boolean; error?: string }>;
+  archiveVisitFromQueue: (
+    visitId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  clearFinishedFromQueue: () => Promise<{
+    ok: boolean;
+    error?: string;
+    result?: unknown;
+  }>;
+  recordPayment: (input: {
+    visitId: string;
+    amount: number;
+    note?: string;
+    forceType?: "visit_payment" | "debt_repayment";
+  }) => Promise<{ ok: boolean; error?: string }>;
+  addDebt: (input: {
+    patientId?: string;
+    patientName: string;
+    patientPhone: string;
+    amount: number;
+    note?: string;
+    dueDate?: string;
+    paidImmediately?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateDebtMeta: (input: {
+    visitId: string;
+    patientPhone: string;
+    note: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  closeDailyRegister: (input: {
+    date: string;
+    actualCash: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  upsertService: (input: {
+    id?: string;
+    code: string;
+    nameAr: string;
+    nameFr?: string;
+    category: "visit" | "acte";
+    price: number;
+    isActive?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteService: (
+    serviceId: string
+  ) => Promise<{ ok: boolean; error?: string; result?: unknown }>;
+  updateClinicSettings: (
+    settings: Partial<ClinicSettings>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  addExpense: (input: {
+    title: string;
+    expenseType: ExpenseType;
+    category: string;
+    amount: number;
+    expenseDate: string;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteExpense: (
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  addComparisonMonth: (
+    monthKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  removeComparisonMonth: (
+    monthKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetFinanceData: (input: {
+    scope:
+      | "income"
+      | "debts"
+      | "expenses"
+      | "profit"
+      | "chart_previous"
+      | "chart_all";
+    monthKey: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
-function buildFallbackInitialState(): ClinicSnapshotState {
-  return {
-    appointments: getInitialAppointments(SSR_STATIC_DATE),
-    patients: getInitialPatients(),
-    prescriptions: getInitialPrescriptions(),
-    expenses: getInitialExpenses(SSR_STATIC_DATE),
-    incomes: getInitialIncomes(SSR_STATIC_DATE),
-    historicalMonths: HISTORICAL_MONTHS,
-    inventory: getInitialInventory(),
-    clinicSettings: DEFAULT_CLINIC_SETTINGS,
-    queueOverrides: DEFAULT_QUEUE_OVERRIDES,
-    financialOverrides: DEFAULT_FINANCIAL_OVERRIDES,
-    nextQueueCounter: 17,
-    nextSerialCounter: 817,
-  };
-}
+const DEFAULT_QUEUE_METRICS: LiveQueueMetrics = {
+  clinicStatus: "open",
+  todayTotalRegistered: 0,
+  currentExamQueueNumber: null,
+  currentExamVisitId: null,
+  waitingCount: 0,
+  completedCount: 0,
+  estimatedWaitMinutes: 0,
+};
 
 const ClinicContext = createContext<ClinicContextValue | null>(null);
 
 export function ClinicProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
-  const [state, setState] = useState<ClinicSnapshotState>(
-    buildFallbackInitialState
+  const [serverDate, setServerDate] = useState(SSR_STATIC_DATE);
+  const [clinicSettings, setClinicSettings] = useState<ClinicSettings>(
+    DEFAULT_CLINIC_SETTINGS
+  );
+  const [queueMetrics, setQueueMetrics] = useState<LiveQueueMetrics>(
+    DEFAULT_QUEUE_METRICS
   );
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
 
-  const normalizeSnapshot = useCallback(
-    (snap: Partial<ClinicSnapshotState>): ClinicSnapshotState => ({
-      appointments: snap.appointments ?? getInitialAppointments(),
-      patients: snap.patients ?? getInitialPatients(),
-      prescriptions: snap.prescriptions ?? getInitialPrescriptions(),
-      expenses: snap.expenses ?? getInitialExpenses(),
-      incomes: snap.incomes ?? getInitialIncomes(),
-      historicalMonths: snap.historicalMonths?.length
-        ? snap.historicalMonths
-        : HISTORICAL_MONTHS,
-      inventory: snap.inventory ?? getInitialInventory(),
-      clinicSettings: {
-        ...DEFAULT_CLINIC_SETTINGS,
-        ...(snap.clinicSettings ?? {}),
-        visitPrices: {
-          ...DEFAULT_CLINIC_SETTINGS.visitPrices,
-          ...(snap.clinicSettings?.visitPrices ?? {}),
-        },
-      },
-      queueOverrides: {
-        ...DEFAULT_QUEUE_OVERRIDES,
-        ...(snap.queueOverrides ?? {}),
-      },
-      financialOverrides: {
-        ...DEFAULT_FINANCIAL_OVERRIDES,
-        ...(snap.financialOverrides ?? {}),
-      },
-      nextQueueCounter: snap.nextQueueCounter ?? 17,
-      nextSerialCounter: snap.nextSerialCounter ?? 817,
-    }),
-    []
-  );
+  const applyPublicPayload = useCallback((data: PublicClinicPayload) => {
+    setClinicSettings(data.clinicSettings);
+    setQueueMetrics(data.queueMetrics);
+    setServerDate(data.serverDate);
+  }, []);
 
-  const applySnapshot = useCallback(
-    (snapshot: Partial<ClinicSnapshotState>, broadcast = false) => {
-      const normalized = normalizeSnapshot(snapshot);
-      setState(normalized);
-      if (
-        broadcast &&
-        typeof window !== "undefined" &&
-        typeof BroadcastChannel !== "undefined"
-      ) {
-        const bc = new BroadcastChannel(CHANNEL_NAME);
-        bc.postMessage({ type: "SQLITE_SNAPSHOT", snapshot: normalized });
-        bc.close();
+  const applyDashboardPayload = useCallback((data: DashboardPayload) => {
+    setDashboard(data);
+    setClinicSettings(data.clinicSettings);
+    setQueueMetrics(data.queueMetrics);
+    setServerDate(data.serverDate);
+  }, []);
+
+  const refreshPublic = useCallback(async () => {
+    try {
+      const res = await fetch("/api/public", { cache: "no-store" });
+      if (res.ok) {
+        const json = (await res.json()) as PublicClinicPayload;
+        applyPublicPayload(json);
       }
-    },
-    [normalizeSnapshot]
-  );
+    } catch {
+      // ignore transient network error
+    }
+  }, [applyPublicPayload]);
 
-  const refreshFromDatabase = useCallback(async () => {
+  const refreshDashboard = useCallback(async () => {
+    setDashboardLoading(true);
     try {
       const res = await fetch("/api/clinic", { cache: "no-store" });
       if (res.ok) {
-        const snap = (await res.json()) as Partial<ClinicSnapshotState>;
-        setState(normalizeSnapshot(snap));
+        const json = (await res.json()) as DashboardPayload & { ok: boolean };
+        applyDashboardPayload(json);
+      } else if (res.status === 401) {
+        setStaffSession(null);
+        setDashboard(null);
       }
     } catch {
-      // ignore network hiccup
+      // ignore transient error
+    } finally {
+      setDashboardLoading(false);
     }
-  }, [normalizeSnapshot]);
+  }, [applyDashboardPayload]);
 
   useEffect(() => {
     let active = true;
 
     async function bootstrap() {
       try {
-        const [clinicRes, authRes] = await Promise.all([
-          fetch("/api/clinic", { cache: "no-store" }),
+        const [pubRes, authRes] = await Promise.all([
+          fetch("/api/public", { cache: "no-store" }),
           fetch("/api/auth", { cache: "no-store" }),
         ]);
 
-        if (active && clinicRes.ok) {
-          const snap = (await clinicRes.json()) as Partial<ClinicSnapshotState>;
-          setState(normalizeSnapshot(snap));
+        if (active && pubRes.ok) {
+          const pubJson = (await pubRes.json()) as PublicClinicPayload;
+          applyPublicPayload(pubJson);
         }
 
         if (active && authRes.ok) {
@@ -290,6 +266,13 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
             staffSession: StaffSession | null;
           };
           setStaffSession(authJson.staffSession);
+          if (authJson.staffSession) {
+            const dashRes = await fetch("/api/clinic", { cache: "no-store" });
+            if (active && dashRes.ok) {
+              const dashJson = (await dashRes.json()) as DashboardPayload;
+              applyDashboardPayload(dashJson);
+            }
+          }
         }
       } finally {
         if (active) setHydrated(true);
@@ -298,572 +281,48 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
     void bootstrap();
 
-    let bc: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      bc = new BroadcastChannel(CHANNEL_NAME);
-      bc.onmessage = (ev) => {
-        if (ev.data?.type === "SQLITE_SNAPSHOT" && ev.data.snapshot) {
-          setState(normalizeSnapshot(ev.data.snapshot));
-        }
-      };
-    }
-
     const intervalId = window.setInterval(() => {
-      void refreshFromDatabase();
-    }, 4000);
+      void refreshPublic();
+    }, 5000);
 
     const onFocus = () => {
-      void refreshFromDatabase();
+      void refreshPublic();
     };
     window.addEventListener("focus", onFocus);
 
     return () => {
       active = false;
-      bc?.close();
       window.clearInterval(intervalId);
       window.removeEventListener("focus", onFocus);
     };
-  }, [normalizeSnapshot, refreshFromDatabase]);
+  }, [applyDashboardPayload, applyPublicPayload, refreshPublic]);
 
-  const mutateDatabase = useCallback(
-    async <T = unknown,>(body: Record<string, unknown>): Promise<T> => {
-      const res = await fetch("/api/clinic", {
+  const signInStaff = useCallback(
+    async (input: {
+      mode: "password" | "pin";
+      username: string;
+      password?: string;
+      pin?: string;
+    }) => {
+      const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(input),
       });
       const json = (await res.json()) as {
         ok: boolean;
         error?: string;
-        result?: T;
-        snapshot?: Partial<ClinicSnapshotState>;
+        staffSession?: StaffSession | null;
       };
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || "فشل تحديث قاعدة البيانات.");
+      if (!res.ok || !json.ok || !json.staffSession) {
+        return { ok: false, error: json.error ?? "تعذر تسجيل الدخول." };
       }
-      if (json.snapshot) {
-        applySnapshot(json.snapshot, true);
-      }
-      return json.result as T;
+      setStaffSession(json.staffSession);
+      await refreshDashboard();
+      return { ok: true };
     },
-    [applySnapshot]
+    [refreshDashboard]
   );
-
-  const getAvailableSlots = useCallback(
-    (date: string, excludeAppointmentId?: string) => {
-      const bookedTimes = new Set(
-        state.appointments
-          .filter(
-            (a) =>
-              a.date === date &&
-              a.status !== "ملغى" &&
-              a.id !== excludeAppointmentId
-          )
-          .map((a) => a.time)
-      );
-      return ALL_DAILY_TIME_SLOTS.filter((slot) => !bookedTimes.has(slot));
-    },
-    [state.appointments]
-  );
-
-  const bookAppointment = useCallback(
-    async (input: BookAppointmentInput): Promise<Appointment> => {
-      return mutateDatabase<Appointment>({
-        action: "bookAppointment",
-        payload: input,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updateAppointmentStatus = useCallback(
-    async (appointmentId: string, status: QueueStatus) => {
-      await mutateDatabase({
-        action: "updateAppointmentStatus",
-        appointmentId,
-        status,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const toggleAppointmentPaid = useCallback(
-    async (appointmentId: string) => {
-      await mutateDatabase({
-        action: "toggleAppointmentPaid",
-        appointmentId,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const rescheduleAppointment = useCallback(
-    async (appointmentId: string, newDate: string, newTime: string) => {
-      await mutateDatabase({
-        action: "rescheduleAppointment",
-        appointmentId,
-        newDate,
-        newTime,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const cancelAppointment = useCallback(
-    async (appointmentId: string) => {
-      await mutateDatabase({
-        action: "cancelAppointment",
-        appointmentId,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updateAppointmentReminders = useCallback(
-    async (
-      appointmentId: string,
-      reminder24h: boolean,
-      reminder2h: boolean
-    ) => {
-      await mutateDatabase({
-        action: "updateAppointmentReminders",
-        appointmentId,
-        reminder24h,
-        reminder2h,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updatePatientEHR = useCallback(
-    async (patient: PatientEHR) => {
-      await mutateDatabase({
-        action: "updatePatientEHR",
-        patient,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const addExpense = useCallback(
-    async (input: {
-      title: string;
-      category: ExpenseCategory;
-      amount: number;
-      date: string;
-    }) => {
-      await mutateDatabase({
-        action: "addExpense",
-        payload: input,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updateExpense = useCallback(
-    async (expense: ClinicExpense) => {
-      await mutateDatabase({
-        action: "updateExpense",
-        expense,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const deleteExpense = useCallback(
-    async (expenseId: string) => {
-      await mutateDatabase({
-        action: "deleteExpense",
-        expenseId,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const addIncome = useCallback(
-    async (input: {
-      title: string;
-      category: IncomeCategory;
-      amount: number;
-      date: string;
-    }) => {
-      await mutateDatabase({
-        action: "addIncome",
-        payload: input,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updateIncome = useCallback(
-    async (income: ClinicIncome) => {
-      await mutateDatabase({
-        action: "updateIncome",
-        income,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const deleteIncome = useCallback(
-    async (incomeId: string) => {
-      await mutateDatabase({
-        action: "deleteIncome",
-        incomeId,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const updateHistoricalMonth = useCallback(
-    async (metric: MonthlyHistoricalMetric) => {
-      await mutateDatabase({
-        action: "updateHistoricalMonth",
-        metric,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const queueMetrics = useMemo<LiveQueueMetrics>(() => {
-    const today = hydrated ? getTodayISO() : SSR_STATIC_DATE;
-    const todayActive = state.appointments.filter(
-      (a) => a.date === today && a.status !== "ملغى"
-    );
-    const inExam = todayActive.find((a) => a.status === "داخل الفحص");
-    const waiting = todayActive.filter((a) => a.status === "في الانتظار");
-    const completed = todayActive.filter((a) => a.status === "تم الفحص");
-    const qOv = state.queueOverrides;
-
-    const todayTotalRegistered = Math.max(
-      0,
-      20 + todayActive.length + qOv.todayTotalOffset
-    );
-    const completedCount = Math.max(
-      0,
-      12 + completed.length + qOv.completedOffset
-    );
-
-    const currentExamQueueNumber =
-      qOv.currentExamOverride !== null
-        ? qOv.currentExamOverride > 0
-          ? qOv.currentExamOverride
-          : null
-        : inExam
-        ? inExam.queueNumber
-        : null;
-
-    const estimatedWaitMinutes =
-      qOv.estimatedWaitOverride !== null
-        ? Math.max(0, qOv.estimatedWaitOverride)
-        : waiting.length * 12;
-
-    return {
-      todayTotalRegistered,
-      currentExamQueueNumber,
-      currentExamPatientName:
-        qOv.currentExamOverride !== null
-          ? null
-          : inExam
-          ? inExam.patientName
-          : null,
-      waitingCount: waiting.length,
-      completedCount,
-      estimatedWaitMinutes,
-    };
-  }, [hydrated, state.appointments, state.queueOverrides]);
-
-  const rawFinanceTotals = useMemo(() => {
-    const today = hydrated ? getTodayISO() : SSR_STATIC_DATE;
-    const currentMonthPrefix = today.slice(0, 7);
-
-    const todayAptIncome = state.appointments
-      .filter((a) => a.date === today && a.status !== "ملغى" && a.paid)
-      .reduce((sum, a) => sum + a.fee, 0);
-
-    const monthAptIncome = state.appointments
-      .filter(
-        (a) =>
-          a.date.startsWith(currentMonthPrefix) &&
-          a.status !== "ملغى" &&
-          a.paid
-      )
-      .reduce((sum, a) => sum + a.fee, 0);
-
-    const todayManualIncome = state.incomes
-      .filter((inc) => inc.date === today)
-      .reduce((sum, inc) => sum + Number(inc.amount || 0), 0);
-
-    const monthManualIncome = state.incomes
-      .filter((inc) => inc.date.startsWith(currentMonthPrefix))
-      .reduce((sum, inc) => sum + Number(inc.amount || 0), 0);
-
-    const expensesSum = state.expenses.reduce(
-      (sum, e) => sum + Number(e.amount || 0),
-      0
-    );
-
-    return {
-      todayAptIncome,
-      monthAptIncome,
-      todayManualIncome,
-      monthManualIncome,
-      expensesSum,
-      currentMonthPrefix,
-    };
-  }, [hydrated, state.appointments, state.expenses, state.incomes]);
-
-  const financialMetrics = useMemo<FinancialMetrics>(() => {
-    const fOv = state.financialOverrides;
-    const todayIncome = Math.max(
-      0,
-      fOv.todayIncomeBase +
-        rawFinanceTotals.todayAptIncome +
-        rawFinanceTotals.todayManualIncome
-    );
-    const monthlyIncome = Math.max(
-      0,
-      fOv.monthlyIncomeBase +
-        rawFinanceTotals.monthAptIncome +
-        rawFinanceTotals.monthManualIncome
-    );
-    const totalMonthlyExpenses = Math.max(
-      0,
-      rawFinanceTotals.expensesSum + fOv.expensesAdjustment
-    );
-    const netMonthlyProfit =
-      monthlyIncome - totalMonthlyExpenses + fOv.netProfitAdjustment;
-    const profitMarginPct =
-      monthlyIncome > 0
-        ? Math.round((netMonthlyProfit / monthlyIncome) * 100)
-        : 0;
-
-    const currentMonthPatients =
-      BASE_PRIOR_DAYS_MONTHLY_PATIENTS +
-      state.appointments.filter((a) => a.status !== "ملغى").length;
-
-    const monthlyComparisonSeries: MonthlyHistoricalMetric[] = [
-      ...state.historicalMonths,
-      {
-        monthKey: rawFinanceTotals.currentMonthPrefix,
-        monthLabel: "الشهر الحالي",
-        revenue: monthlyIncome,
-        expenses: totalMonthlyExpenses,
-        netProfit: netMonthlyProfit,
-        patientsCount: currentMonthPatients,
-      },
-    ];
-
-    return {
-      todayIncome,
-      monthlyIncome,
-      totalMonthlyExpenses,
-      netMonthlyProfit,
-      profitMarginPct,
-      monthlyComparisonSeries,
-    };
-  }, [
-    rawFinanceTotals,
-    state.appointments,
-    state.financialOverrides,
-    state.historicalMonths,
-  ]);
-
-  const setFinancialKPIOverride = useCallback(
-    async (
-      field:
-        | "todayIncome"
-        | "monthlyIncome"
-        | "totalMonthlyExpenses"
-        | "netMonthlyProfit",
-      targetValue: number
-    ) => {
-      const val = Math.max(0, Number(targetValue) || 0);
-      const next: FinancialOverrides = { ...state.financialOverrides };
-
-      if (field === "todayIncome") {
-        next.todayIncomeBase =
-          val -
-          (rawFinanceTotals.todayAptIncome +
-            rawFinanceTotals.todayManualIncome);
-      } else if (field === "monthlyIncome") {
-        next.monthlyIncomeBase =
-          val -
-          (rawFinanceTotals.monthAptIncome +
-            rawFinanceTotals.monthManualIncome);
-      } else if (field === "totalMonthlyExpenses") {
-        next.expensesAdjustment = val - rawFinanceTotals.expensesSum;
-      } else if (field === "netMonthlyProfit") {
-        const currentGrossMinusExp =
-          financialMetrics.monthlyIncome -
-          financialMetrics.totalMonthlyExpenses;
-        next.netProfitAdjustment = val - currentGrossMinusExp;
-      }
-
-      await mutateDatabase({
-        action: "setFinancialOverrides",
-        overrides: next,
-      });
-    },
-    [
-      financialMetrics.monthlyIncome,
-      financialMetrics.totalMonthlyExpenses,
-      mutateDatabase,
-      rawFinanceTotals,
-      state.financialOverrides,
-    ]
-  );
-
-  const setQueueManualMetrics = useCallback(
-    async (input: {
-      todayTotalRegistered?: number;
-      completedCount?: number;
-      currentExamQueueNumber?: number | null;
-      estimatedWaitMinutes?: number | null;
-    }) => {
-      const today = getTodayISO();
-      const todayActive = state.appointments.filter(
-        (a) => a.date === today && a.status !== "ملغى"
-      );
-      const completed = todayActive.filter((a) => a.status === "تم الفحص");
-      const next: QueueOverrides = { ...state.queueOverrides };
-
-      if (input.todayTotalRegistered !== undefined) {
-        next.todayTotalOffset =
-          Math.max(0, input.todayTotalRegistered) - (20 + todayActive.length);
-      }
-      if (input.completedCount !== undefined) {
-        next.completedOffset =
-          Math.max(0, input.completedCount) - (12 + completed.length);
-      }
-      if (input.currentExamQueueNumber !== undefined) {
-        next.currentExamOverride = input.currentExamQueueNumber;
-      }
-      if (input.estimatedWaitMinutes !== undefined) {
-        next.estimatedWaitOverride = input.estimatedWaitMinutes;
-      }
-
-      await mutateDatabase({
-        action: "setQueueOverrides",
-        overrides: next,
-      });
-    },
-    [mutateDatabase, state.appointments, state.queueOverrides]
-  );
-
-  const resetDailyQueueCounters = useCallback(async () => {
-    const today = getTodayISO();
-    const todayActive = state.appointments.filter(
-      (a) => a.date === today && a.status !== "ملغى"
-    );
-    const completed = todayActive.filter((a) => a.status === "تم الفحص");
-    const next: QueueOverrides = {
-      todayTotalOffset: -(20 + todayActive.length),
-      completedOffset: -(12 + completed.length),
-      currentExamOverride: 0,
-      estimatedWaitOverride: 0,
-    };
-    await mutateDatabase({
-      action: "setQueueOverrides",
-      overrides: next,
-    });
-  }, [mutateDatabase, state.appointments]);
-
-  const updateClinicSettings = useCallback(
-    async (settings: ClinicSettings) => {
-      await mutateDatabase({
-        action: "updateClinicSettings",
-        settings,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const createPrescription = useCallback(
-    async (input: {
-      patientId: string;
-      patientName: string;
-      patientPhone: string;
-      diagnosis: string;
-      notes: string;
-      items: Omit<PrescriptionItem, "id">[];
-    }): Promise<Prescription> => {
-      return mutateDatabase<Prescription>({
-        action: "createPrescription",
-        payload: input,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const adjustInventory = useCallback(
-    async (itemId: string, delta: number) => {
-      await mutateDatabase({
-        action: "adjustInventory",
-        itemId,
-        delta,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const addInventoryItem = useCallback(
-    async (input: {
-      name: string;
-      unit: string;
-      quantity: number;
-      minThreshold: number;
-      maxCapacity: number;
-    }) => {
-      await mutateDatabase({
-        action: "addInventoryItem",
-        payload: input,
-      });
-    },
-    [mutateDatabase]
-  );
-
-  const signInStaff = useCallback(async (email: string, password: string) => {
-    const res = await fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-    const json = (await res.json()) as {
-      ok: boolean;
-      error?: string;
-      staffSession?: StaffSession;
-    };
-    if (!res.ok || !json.ok || !json.staffSession) {
-      return {
-        ok: false,
-        error:
-          json.error ||
-          "بيانات الدخول غير صحيحة. يرجى التحقق من البريد الإلكتروني وكلمة المرور.",
-      };
-    }
-    setStaffSession(json.staffSession);
-    return { ok: true };
-  }, []);
-
-  const switchDemoRole = useCallback((role: StaffRole) => {
-    void (async () => {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "switchRole", role }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          ok: boolean;
-          staffSession?: StaffSession;
-        };
-        if (json.ok && json.staffSession) {
-          setStaffSession(json.staffSession);
-        }
-      }
-    })();
-  }, []);
 
   const signOutStaff = useCallback(async () => {
     await fetch("/api/auth", {
@@ -872,87 +331,257 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       body: JSON.stringify({ action: "logout" }),
     });
     setStaffSession(null);
+    setDashboard(null);
   }, []);
 
-  const value = useMemo<ClinicContextValue>(
-    () => ({
-      hydrated,
-      backendMode: "sqlite",
-      appointments: state.appointments,
-      patients: state.patients,
-      prescriptions: state.prescriptions,
-      expenses: state.expenses,
-      incomes: state.incomes,
-      historicalMonths: state.historicalMonths,
-      inventory: state.inventory,
-      clinicSettings: state.clinicSettings,
-      queueOverrides: state.queueOverrides,
-      financialOverrides: state.financialOverrides,
-      staffSession,
-      queueMetrics,
-      financialMetrics,
-      getAvailableSlots,
-      bookAppointment,
-      updateAppointmentStatus,
-      toggleAppointmentPaid,
-      rescheduleAppointment,
-      cancelAppointment,
-      updateAppointmentReminders,
-      updatePatientEHR,
-      addExpense,
-      updateExpense,
-      deleteExpense,
-      addIncome,
-      updateIncome,
-      deleteIncome,
-      updateHistoricalMonth,
-      setFinancialKPIOverride,
-      setQueueManualMetrics,
-      resetDailyQueueCounters,
-      updateClinicSettings,
-      createPrescription,
-      adjustInventory,
-      addInventoryItem,
-      signInStaff,
-      switchDemoRole,
-      signOutStaff,
-    }),
-    [
-      hydrated,
-      state,
-      staffSession,
-      queueMetrics,
-      financialMetrics,
-      getAvailableSlots,
-      bookAppointment,
-      updateAppointmentStatus,
-      toggleAppointmentPaid,
-      rescheduleAppointment,
-      cancelAppointment,
-      updateAppointmentReminders,
-      updatePatientEHR,
-      addExpense,
-      updateExpense,
-      deleteExpense,
-      addIncome,
-      updateIncome,
-      deleteIncome,
-      updateHistoricalMonth,
-      setFinancialKPIOverride,
-      setQueueManualMetrics,
-      resetDailyQueueCounters,
-      updateClinicSettings,
-      createPrescription,
-      adjustInventory,
-      addInventoryItem,
-      signInStaff,
-      switchDemoRole,
-      signOutStaff,
-    ]
+  const mutateClinic = useCallback(
+    async (body: Record<string, unknown>) => {
+      try {
+        const res = await fetch("/api/clinic", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const json = (await res.json()) as DashboardPayload & {
+          ok: boolean;
+          error?: string;
+          result?: unknown;
+        };
+        if (!res.ok || !json.ok) {
+          return {
+            ok: false,
+            error: json.error ?? "تعذر تنفيذ العملية.",
+          };
+        }
+        applyDashboardPayload(json);
+        return { ok: true, result: json.result };
+      } catch {
+        return { ok: false, error: "تعذر الاتصال بالخادم." };
+      }
+    },
+    [applyDashboardPayload]
+  );
+
+  const setClinicStatus = useCallback(
+    (status: ClinicStatus) => mutateClinic({ action: "setClinicStatus", status }),
+    [mutateClinic]
+  );
+
+  const addVisit = useCallback(
+    (input: {
+      patientId?: string;
+      patientName: string;
+      patientPhone: string;
+      patientAge?: number | null;
+      visitTypeCode?: string;
+      acteIds?: string[];
+      complaint?: string;
+      paidToday?: number;
+      frontOfQueue?: boolean;
+      isUrgent?: boolean;
+      isControl?: boolean;
+      paymentNote?: string;
+    }) => mutateClinic({ action: "addVisit", ...input }),
+    [mutateClinic]
+  );
+
+  const confirmCheckoutPayment = useCallback(
+    (input: { visitId: string; paidNow: number; note?: string }) =>
+      mutateClinic({ action: "confirmCheckoutPayment", ...input }),
+    [mutateClinic]
+  );
+
+  const updateVisitStatus = useCallback(
+    (visitId: string, status: QueueStatus) =>
+      mutateClinic({ action: "updateVisitStatus", visitId, status }),
+    [mutateClinic]
+  );
+
+  const callNextPatient = useCallback(
+    (input?: {
+      visitTypeCode?: string;
+      acteIds?: string[];
+      finalAmount?: number;
+    }) => mutateClinic({ action: "callNextPatient", ...(input ?? {}) }),
+    [mutateClinic]
+  );
+
+  const reorderVisit = useCallback(
+    (visitId: string, direction: "up" | "down" | "front") =>
+      mutateClinic({ action: "reorderVisit", visitId, direction }),
+    [mutateClinic]
+  );
+
+  const updateVisitServices = useCallback(
+    (visitId: string, visitTypeCode: string, acteIds: string[]) =>
+      mutateClinic({
+        action: "updateVisitServices",
+        visitId,
+        visitTypeCode,
+        acteIds,
+      }),
+    [mutateClinic]
+  );
+
+  const deleteVisit = useCallback(
+    (visitId: string) => mutateClinic({ action: "deleteVisit", visitId }),
+    [mutateClinic]
+  );
+
+  const archiveVisitFromQueue = useCallback(
+    (visitId: string) =>
+      mutateClinic({ action: "archiveVisitFromQueue", visitId }),
+    [mutateClinic]
+  );
+
+  const clearFinishedFromQueue = useCallback(
+    () => mutateClinic({ action: "clearFinishedFromQueue" }),
+    [mutateClinic]
+  );
+
+  const recordPayment = useCallback(
+    (input: {
+      visitId: string;
+      amount: number;
+      note?: string;
+      forceType?: "visit_payment" | "debt_repayment";
+    }) => mutateClinic({ action: "recordPayment", ...input }),
+    [mutateClinic]
+  );
+
+  const addDebt = useCallback(
+    (input: {
+      patientId?: string;
+      patientName: string;
+      patientPhone: string;
+      amount: number;
+      note?: string;
+      dueDate?: string;
+      paidImmediately?: boolean;
+    }) => mutateClinic({ action: "addDebt", ...input }),
+    [mutateClinic]
+  );
+
+  const updateDebtMeta = useCallback(
+    (input: { visitId: string; patientPhone: string; note: string }) =>
+      mutateClinic({ action: "updateDebtMeta", ...input }),
+    [mutateClinic]
+  );
+
+  const closeDailyRegister = useCallback(
+    (input: { date: string; actualCash: number; note?: string }) =>
+      mutateClinic({ action: "closeDailyRegister", ...input }),
+    [mutateClinic]
+  );
+
+  const upsertService = useCallback(
+    (input: {
+      id?: string;
+      code: string;
+      nameAr: string;
+      nameFr?: string;
+      category: "visit" | "acte";
+      price: number;
+      isActive?: boolean;
+    }) => mutateClinic({ action: "upsertService", ...input }),
+    [mutateClinic]
+  );
+
+  const deleteService = useCallback(
+    (serviceId: string) => mutateClinic({ action: "deleteService", serviceId }),
+    [mutateClinic]
+  );
+
+  const updateClinicSettings = useCallback(
+    (settings: Partial<ClinicSettings>) =>
+      mutateClinic({ action: "updateClinicSettings", settings }),
+    [mutateClinic]
+  );
+
+  const addExpense = useCallback(
+    (input: {
+      title: string;
+      expenseType: ExpenseType;
+      category: string;
+      amount: number;
+      expenseDate: string;
+      note?: string;
+    }) => mutateClinic({ action: "addExpense", ...input }),
+    [mutateClinic]
+  );
+
+  const deleteExpense = useCallback(
+    (expenseId: string) => mutateClinic({ action: "deleteExpense", expenseId }),
+    [mutateClinic]
+  );
+
+  const addComparisonMonth = useCallback(
+    (monthKey: string) =>
+      mutateClinic({ action: "addComparisonMonth", monthKey }),
+    [mutateClinic]
+  );
+
+  const removeComparisonMonth = useCallback(
+    (monthKey: string) =>
+      mutateClinic({ action: "removeComparisonMonth", monthKey }),
+    [mutateClinic]
+  );
+
+  const resetFinanceData = useCallback(
+    (input: {
+      scope:
+        | "income"
+        | "debts"
+        | "expenses"
+        | "profit"
+        | "chart_previous"
+        | "chart_all";
+      monthKey: string;
+    }) => mutateClinic({ action: "resetFinanceData", ...input }),
+    [mutateClinic]
   );
 
   return (
-    <ClinicContext.Provider value={value}>{children}</ClinicContext.Provider>
+    <ClinicContext.Provider
+      value={{
+        hydrated,
+        serverDate,
+        clinicSettings,
+        queueMetrics,
+        staffSession,
+        dashboard,
+        dashboardLoading,
+        refreshPublic,
+        refreshDashboard,
+        signInStaff,
+        signOutStaff,
+        mutateClinic,
+        setClinicStatus,
+        addVisit,
+        confirmCheckoutPayment,
+        updateVisitStatus,
+        callNextPatient,
+        reorderVisit,
+        updateVisitServices,
+        deleteVisit,
+        archiveVisitFromQueue,
+        clearFinishedFromQueue,
+        recordPayment,
+        addDebt,
+        updateDebtMeta,
+        closeDailyRegister,
+        upsertService,
+        deleteService,
+        updateClinicSettings,
+        addExpense,
+        deleteExpense,
+        addComparisonMonth,
+        removeComparisonMonth,
+        resetFinanceData,
+      }}
+    >
+      {children}
+    </ClinicContext.Provider>
   );
 }
 

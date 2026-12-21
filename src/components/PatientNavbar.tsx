@@ -5,47 +5,54 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
-import { BoneIcon } from "./OrthoIcons";
+import { getClinicStatusMeta } from "@/lib/seed-data";
 import { LUXURY_EASE } from "./MotionPrimitives";
 
 export function PatientNavbar() {
   const pathname = usePathname();
-  const { clinicSettings } = useClinic();
+  const { clinicSettings, queueMetrics } = useClinic();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
+  const telHref = `tel:${clinicSettings.phone.replace(/\s+/g, "")}`;
 
   const navLinks = [
     { href: "/", label: "الرئيسية", match: pathname === "/" },
     { href: "/#specialties", label: "التخصصات", match: false },
-    { href: "/#booking", label: "الحجز الذكي", match: false },
     {
       href: "/my-appointments",
-      label: "مواعيدي والطابور",
+      label: "تتبع دورك",
       match: pathname === "/my-appointments",
     },
-    {
-      href: "/dashboard",
-      label: "لوحة الطبيب والسكرتير",
-      match: pathname?.startsWith("/dashboard"),
-    },
+    { href: "/#contact", label: "التواصل والموقع", match: false },
   ];
 
   return (
     <header className="no-print sticky top-0 z-40 w-full px-3 sm:px-6 pt-3">
-      <div className="max-w-7xl mx-auto rounded-2xl bg-white/80 backdrop-blur-xl border border-slate-200/80 shadow-[0_8px_32px_-12px_rgba(15,23,42,0.09)] px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 shadow-[0_8px_32px_-12px_rgba(15,23,42,0.09)] px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
         <Link
           href="/"
           className="flex items-center gap-3 group shrink-0"
-          aria-label="العودة إلى الصفحة الرئيسية لعيادة د. عمار فلاح"
+          aria-label="العودة إلى أعلى الصفحة الرئيسية لعيادة د. عمار فلاح"
+          onClick={() => {
+            if (pathname === "/") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
         >
-          <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F172A] to-[#0D9488] text-white flex items-center justify-center shadow-sm transition-transform duration-300 group-hover:scale-105">
-            <BoneIcon className="w-5 h-5" />
-          </span>
-          <span className="flex flex-col">
-            <strong className="font-heading text-sm sm:text-base font-bold leading-tight text-[#0F172A]">
+          <img
+            src="/images/logo.png"
+            alt="Dr. Fellah Amar — Chirurgie orthopédique"
+            width={720}
+            height={335}
+            className="h-10 sm:h-12 w-auto object-contain transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+          <span className="hidden xl:flex flex-col border-r border-slate-200 pr-3">
+            <strong className="font-heading text-sm font-bold leading-tight text-[#0F172A]">
               عيادة {clinicSettings.doctorName}
             </strong>
             <span className="text-[11px] font-medium text-[#475569]">
-              طب وجراحة العظام والمفاصل والكسور
+              طب وجراحة العظام والجراحة بالمنظار
             </span>
           </span>
         </Link>
@@ -71,26 +78,36 @@ export function PatientNavbar() {
         </nav>
 
         <div className="flex items-center gap-2">
-          <a
-            href={`tel:${clinicSettings.emergencyPhone}`}
-            className="hidden sm:inline-flex items-center gap-2 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] text-xs font-bold px-3.5 py-2 rounded-xl transition-colors min-h-[40px]"
+          <span
+            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold ${statusMeta.badgeClass}`}
           >
-            <span
-              className="w-2 h-2 rounded-full bg-[#DC2626] animate-ping"
-              aria-hidden="true"
-            />
-            <span>طوارئ الكسور</span>
-            <span dir="ltr" className="tabular-nums font-extrabold">
-              {clinicSettings.emergencyPhone}
-            </span>
-          </a>
+            <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
+            {statusMeta.shortLabel}
+          </span>
 
-          <Link
-            href="/#booking"
-            className="inline-flex items-center justify-center bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition-all shadow-sm hover:shadow min-h-[40px]"
+          <a
+            href={telHref}
+            className="inline-flex items-center gap-2 bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition-colors shadow-sm min-h-[40px]"
           >
-            احجز موعدك
-          </Link>
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              aria-hidden="true"
+            >
+              <path
+                d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span dir="ltr" className="tabular-nums hidden sm:inline">
+              {clinicSettings.phone}
+            </span>
+            <span className="sm:hidden">اتصل</span>
+          </a>
 
           <button
             type="button"
@@ -145,12 +162,12 @@ export function PatientNavbar() {
               </Link>
             ))}
             <a
-              href={`tel:${clinicSettings.emergencyPhone}`}
-              className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#DC2626] text-white text-sm font-bold"
+              href={telHref}
+              className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#0D9488] text-white text-sm font-bold"
             >
-              <span>خط طوارئ الكسور المباشر</span>
+              <span>اتصل بالعيادة مباشرة</span>
               <span dir="ltr" className="tabular-nums">
-                {clinicSettings.emergencyPhone}
+                {clinicSettings.phone}
               </span>
             </a>
           </motion.nav>

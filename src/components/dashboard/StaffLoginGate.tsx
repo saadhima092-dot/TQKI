@@ -4,15 +4,16 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
-import { CLINIC_INFO } from "@/lib/seed-data";
-import { BoneIcon } from "../OrthoIcons";
+import { DEFAULT_CLINIC_SETTINGS } from "@/lib/seed-data";
 import { LUXURY_EASE } from "../MotionPrimitives";
 
 export function StaffLoginGate() {
-  const { signInStaff } = useClinic();
-  const [email, setEmail] = useState("doctor@ortho-clinic.sa");
-  const [password, setPassword] = useState("Doctor@2026");
-  const [showPassword, setShowPassword] = useState(false);
+  const { signInStaff, clinicSettings } = useClinic();
+  const [mode, setMode] = useState<"password" | "pin">("password");
+  const [username, setUsername] = useState("doctor");
+  const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
+  const [showSecret, setShowSecret] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -21,7 +22,7 @@ export function StaffLoginGate() {
     setError("");
     setLoading(true);
     try {
-      const res = await signInStaff(email, password);
+      const res = await signInStaff({ mode, username, password, pin });
       if (!res.ok) {
         setError(res.error ?? "تعذر تسجيل الدخول.");
       }
@@ -30,20 +31,37 @@ export function StaffLoginGate() {
     }
   };
 
+  const fillDemo = (role: "doctor" | "secretary") => {
+    setError("");
+    if (role === "doctor") {
+      setUsername("doctor");
+      setPassword("Doctor@2026");
+      setPin("1984");
+    } else {
+      setUsername("secretaire");
+      setPassword("Staff@2026");
+      setPin("2026");
+    }
+  };
+
   return (
-    <div className="min-h-screen flex flex-col justify-between">
+    <div className="min-h-screen flex flex-col justify-between bg-[#F8FAFC]">
       <header className="px-4 sm:px-6 pt-3">
         <div className="max-w-7xl mx-auto rounded-2xl glass-card-strong px-5 py-3.5 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-3">
-            <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F172A] to-[#0D9488] text-white flex items-center justify-center">
-              <BoneIcon className="w-5 h-5" />
-            </span>
-            <div>
-              <strong className="font-heading text-sm sm:text-base font-bold text-[#0F172A] block">
-                {CLINIC_INFO.clinicName}
+            <img
+              src="/images/logo.png"
+              alt="Dr. Fellah Amar — Chirurgie orthopédique"
+              width={720}
+              height={335}
+              className="h-10 sm:h-11 w-auto object-contain shrink-0"
+            />
+            <div className="hidden sm:block border-r border-slate-200 pr-3">
+              <strong className="font-heading text-sm font-bold text-[#0F172A] block">
+                {clinicSettings.clinicName || DEFAULT_CLINIC_SETTINGS.clinicName}
               </strong>
               <span className="text-[11px] text-[#475569]">
-                بوابة الدخول الآمن للطاقم الطبي والإداري
+                بوابة الإدارة المحمية — نظام تسيير الطابور والصندوق اليومي
               </span>
             </div>
           </Link>
@@ -51,7 +69,7 @@ export function StaffLoginGate() {
             href="/"
             className="text-xs sm:text-sm font-bold text-[#0D9488] hover:underline"
           >
-            العودة لموقع المريض ←
+            العودة إلى الموقع الرئيسي ←
           </Link>
         </div>
       </header>
@@ -60,128 +78,117 @@ export function StaffLoginGate() {
         <motion.div
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, ease: LUXURY_EASE }}
-          className="w-full max-w-md glass-card-strong rounded-3xl p-6 sm:p-8 space-y-6"
+          transition={{ duration: 0.45, ease: LUXURY_EASE }}
+          className="w-full max-w-md glass-card-strong rounded-3xl p-6 sm:p-8 space-y-5"
         >
-          <div>
-            <span className="inline-block px-3 py-1 rounded-full bg-[#CCFBF1] text-[#0F766E] text-xs font-bold mb-2">
-              نظام الصلاحيات المزدوج
-            </span>
-            <h1 className="font-heading text-2xl font-bold text-[#0F172A]">
-              تسجيل دخول الطبيب والسكرتير
-            </h1>
-            <p className="text-sm text-[#475569] mt-1">
-              اختر نوع الحساب أو أدخل بيانات الاعتماد للوصول إلى لوحة إدارة
-              العيادة.
-            </p>
+          <div className="space-y-3 text-center">
+            <div className="flex justify-center pb-1">
+              <img
+                src="/images/logo.png"
+                alt="Dr. Fellah Amar — Chirurgie orthopédique"
+                width={720}
+                height={335}
+                className="h-16 sm:h-20 w-auto object-contain mx-auto"
+              />
+            </div>
+            <div>
+              <span className="inline-block px-3 py-1 rounded-full bg-[#CCFBF1] text-[#0F766E] text-xs font-bold mb-2">
+                دخول محمي بصلاحيات منفصلة (RBAC)
+              </span>
+              <h1 className="font-heading text-2xl font-extrabold text-[#0F172A]">
+                تسجيل دخول الإدارة
+              </h1>
+              <p className="text-sm text-[#475569] mt-1">
+                سجّل الدخول بحساب الطبيب أو السكرتيرة باستخدام كلمة المرور أو رمز
+                PIN.
+              </p>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Login mode switch */}
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
             <button
               type="button"
               onClick={() => {
-                setEmail("doctor@ortho-clinic.sa");
-                setPassword("Doctor@2026");
+                setMode("password");
                 setError("");
               }}
-              className={`p-3.5 rounded-2xl border text-right transition-all cursor-pointer ${
-                email === "doctor@ortho-clinic.sa"
-                  ? "bg-[#0F172A] text-white border-[#0F172A] shadow-sm"
-                  : "bg-white/80 text-[#0F172A] border-slate-200 hover:border-[#0D9488]"
+              className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                mode === "password"
+                  ? "bg-[#0F172A] text-white shadow-xs"
+                  : "text-[#475569]"
               }`}
             >
-              <strong className="font-heading text-xs sm:text-sm block">
-                حساب الطبيب
-              </strong>
-              <span
-                className={`text-[11px] ${
-                  email === "doctor@ortho-clinic.sa"
-                    ? "text-[#5EEAD4]"
-                    : "text-[#475569]"
-                }`}
-              >
-                صلاحية كاملة + المالية
-              </span>
+              كلمة المرور
             </button>
-
             <button
               type="button"
               onClick={() => {
-                setEmail("reception@ortho-clinic.sa");
-                setPassword("Staff@2026");
+                setMode("pin");
                 setError("");
               }}
-              className={`p-3.5 rounded-2xl border text-right transition-all cursor-pointer ${
-                email === "reception@ortho-clinic.sa"
-                  ? "bg-[#0F172A] text-white border-[#0F172A] shadow-sm"
-                  : "bg-white/80 text-[#0F172A] border-slate-200 hover:border-[#0D9488]"
+              className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                mode === "pin"
+                  ? "bg-[#0F172A] text-white shadow-xs"
+                  : "text-[#475569]"
               }`}
             >
-              <strong className="font-heading text-xs sm:text-sm block">
-                حساب السكرتير
-              </strong>
-              <span
-                className={`text-[11px] ${
-                  email === "reception@ortho-clinic.sa"
-                    ? "text-[#5EEAD4]"
-                    : "text-[#475569]"
-                }`}
-              >
-                الاستقبال والتحصيل
-              </span>
+              رمز PIN السريع
             </button>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label
-                htmlFor="staff-email"
+                htmlFor="login-username"
                 className="block text-sm font-bold text-[#0F172A] mb-1.5"
               >
-                البريد الإلكتروني المهني
+                اسم المستخدم
               </label>
               <input
-                id="staff-email"
-                name="email"
-                type="email"
+                id="login-username"
+                type="text"
                 required
                 dir="ltr"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
                 autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-200 bg-white text-left text-[#0F172A]"
+                placeholder="doctor أو secretaire"
+                className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-300 bg-white text-left text-[#0F172A] font-semibold"
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label
-                  htmlFor="staff-password"
+                  htmlFor="login-secret"
                   className="text-sm font-bold text-[#0F172A]"
                 >
-                  كلمة المرور
+                  {mode === "password" ? "كلمة المرور" : "رمز PIN (4 أرقام)"}
                 </label>
                 <button
                   type="button"
-                  aria-pressed={showPassword}
-                  onClick={() => setShowPassword((s) => !s)}
+                  onClick={() => setShowSecret((s) => !s)}
                   className="text-xs font-bold text-[#0D9488] hover:underline cursor-pointer"
                 >
-                  {showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  {showSecret ? "إخفاء" : "إظهار"}
                 </button>
               </div>
               <input
-                id="staff-password"
-                name="password"
-                type={showPassword ? "text" : "password"}
+                id="login-secret"
+                type={showSecret ? "text" : "password"}
                 required
                 dir="ltr"
+                inputMode={mode === "pin" ? "numeric" : "text"}
+                value={mode === "password" ? password : pin}
+                onChange={(e) =>
+                  mode === "password"
+                    ? setPassword(e.target.value)
+                    : setPin(e.target.value)
+                }
+                placeholder={mode === "password" ? "••••••••" : "••••"}
                 autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-200 bg-white text-left text-[#0F172A]"
+                className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-300 bg-white text-left text-[#0F172A] font-semibold tabular-nums"
               />
             </div>
 
@@ -194,21 +201,59 @@ export function StaffLoginGate() {
               </div>
             )}
 
-            <motion.button
-              whileHover={{ y: -1 }}
-              whileTap={{ scale: 0.985 }}
+            <button
               type="submit"
               disabled={loading}
               className="w-full min-h-[50px] rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-base font-bold transition-colors shadow-md cursor-pointer"
             >
-              {loading ? "جارٍ التحقق من الصلاحيات..." : "دخول إلى لوحة الإدارة"}
-            </motion.button>
+              {loading ? "جارٍ التحقق..." : "دخول إلى لوحة الإدارة"}
+            </button>
           </form>
+
+          {/* Ready Test Accounts Box (Explicitly Requested) */}
+          <div className="pt-3 border-t border-slate-200 space-y-2.5">
+            <p className="text-xs font-bold text-[#475569]">
+              حسابات الدخول التجريبية (انقر لتعبئة البيانات تلقائياً):
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => fillDemo("doctor")}
+                className="text-right p-3 rounded-2xl border border-[#0D9488]/30 bg-[#CCFBF1]/45 hover:bg-[#CCFBF1] transition-colors cursor-pointer space-y-0.5"
+              >
+                <strong className="text-[#0F766E] font-heading block">
+                  حساب الطبيب (كامل)
+                </strong>
+                <span dir="ltr" className="block text-[#0F172A] font-mono">
+                  doctor / Doctor@2026
+                </span>
+                <span dir="ltr" className="block text-[#475569] font-mono">
+                  PIN: 1984
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fillDemo("secretary")}
+                className="text-right p-3 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer space-y-0.5"
+              >
+                <strong className="text-[#0F172A] font-heading block">
+                  حساب السكرتيرة
+                </strong>
+                <span dir="ltr" className="block text-[#0F172A] font-mono">
+                  secretaire / Staff@2026
+                </span>
+                <span dir="ltr" className="block text-[#475569] font-mono">
+                  PIN: 2026
+                </span>
+              </button>
+            </div>
+          </div>
         </motion.div>
       </main>
 
       <footer className="py-4 text-center text-xs text-[#475569]">
-        نظام إدارة عيادة العظام والكسور — تشفير وحماية صلاحيات الطاقم الطبي
+        عيادة د. عمار فلاح لطب العظام — حماية الصلاحيات على مستوى الواجهة والخادم
       </footer>
     </div>
   );

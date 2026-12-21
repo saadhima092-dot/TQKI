@@ -1,12 +1,10 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
-  authenticateStaffInDb,
-  getStaffByRoleInDb,
+  authenticateUserInDb,
   signSessionToken,
   verifySessionToken,
 } from "@/lib/sqlite-db";
-import { StaffRole } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,45 +19,47 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const body = await req.json();
-  const action = body?.action as string | undefined;
+  const body = (await req.json()) as {
+    action?: string;
+    username?: string;
+    password?: string;
+    pin?: string;
+    mode?: "password" | "pin";
+  };
   const jar = await cookies();
 
-  if (action === "logout") {
+  if (body?.action === "logout") {
     jar.delete(COOKIE_NAME);
     return NextResponse.json({ ok: true, staffSession: null });
   }
 
-  if (action === "switchRole") {
-    const role = body?.role as StaffRole;
-    const session = getStaffByRoleInDb(
-      role === "secretary" ? "secretary" : "doctor"
+  const mode = body?.mode === "pin" ? "pin" : "password";
+  const username = String(body?.username ?? "");
+  const secret =
+    mode === "pin" ? String(body?.pin ?? "") : String(body?.password ?? "");
+
+  if (!secret.trim()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          mode === "pin"
+            ? "يرجى إدخال رمز PIN."
+            : "يرجى إدخال اسم المستخدم وكلمة المرور.",
+      },
+      { status: 400 }
     );
-    if (!session) {
-      return NextResponse.json(
-        { ok: false, error: "تعذر العثور على الحساب." },
-        { status: 404 }
-      );
-    }
-    jar.set(COOKIE_NAME, signSessionToken(session), {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
-    return NextResponse.json({ ok: true, staffSession: session });
   }
 
-  const email = String(body?.email || "");
-  const password = String(body?.password || "");
-  const session = authenticateStaffInDb(email, password);
-
+  const session = authenticateUserInDb(username, secret, mode);
   if (!session) {
     return NextResponse.json(
       {
         ok: false,
         error:
-          "بيانات الدخول غير صحيحة. يرجى التحقق من البريد الإلكتروني وكلمة المرور.",
+          mode === "pin"
+            ? "رمز PIN غير صحيح لهذا الحساب."
+            : "بيانات الدخول غير صحيحة. يرجى التأكد من اسم المستخدم وكلمة المرور.",
       },
       { status: 401 }
     );

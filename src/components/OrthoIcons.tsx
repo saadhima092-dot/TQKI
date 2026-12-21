@@ -100,14 +100,77 @@ export function SyringeIcon({ className = "w-6 h-6" }: { className?: string }) {
   );
 }
 
+export function ArthroscopyIcon({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="6" />
+      <path d="m21 21-4.3-4.3" />
+      <path d="M11 8v6M8 11h6" />
+    </svg>
+  );
+}
+
+export function ProsthesisIcon({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 3h8l-1 5a3 3 0 0 1-6 0L8 3Z" />
+      <path d="M9 15a3 3 0 0 1 6 0v6H9v-6Z" />
+      <path d="M7 11.5h10" />
+    </svg>
+  );
+}
+
+export function RheumatologyIcon({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
+      <circle cx="12" cy="12" r="3.5" />
+    </svg>
+  );
+}
+
 export function SpecialtySvg({ icon, className }: { icon: string; className?: string }) {
   switch (icon) {
+    case "arthroscopy":
+      return <ArthroscopyIcon className={className} />;
+    case "prosthesis":
+      return <ProsthesisIcon className={className} />;
     case "spine":
       return <SpineIcon className={className} />;
+    case "rheumatology":
+      return <RheumatologyIcon className={className} />;
     case "joint":
       return <JointIcon className={className} />;
     case "sports":
       return <SportsIcon className={className} />;
+    case "injection":
     case "syringe":
       return <SyringeIcon className={className} />;
     default:
