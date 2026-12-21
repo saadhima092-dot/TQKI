@@ -41,10 +41,13 @@ export function PatientNavbar() {
           }}
         >
           <img
-            src="/images/logo.png"
+            src="/images/logo.webp"
             alt="Dr. Fellah Amar — Chirurgie orthopédique"
-            width={720}
-            height={335}
+            width={420}
+            height={195}
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
             className="h-10 sm:h-12 w-auto object-contain transition-transform duration-300 group-hover:scale-[1.03]"
           />
           <span className="hidden xl:flex flex-col border-r border-slate-200 pr-3">

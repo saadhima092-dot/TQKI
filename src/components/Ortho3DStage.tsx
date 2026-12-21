@@ -1453,10 +1453,11 @@ export function Ortho3DStage() {
     const container = mountRef.current;
     if (!container) return;
 
+    const isMobile = window.innerWidth < 768;
     const prefersReduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
-    if (prefersReduced) {
+    if (prefersReduced || isMobile) {
       autoRotateRef.current = false;
       setAutoRotate(false);
     }
@@ -1466,7 +1467,7 @@ export function Ortho3DStage() {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
-        powerPreference: "high-performance",
+        powerPreference: isMobile ? "default" : "high-performance",
       });
     } catch {
       setWebglReady(false);
@@ -1475,10 +1476,14 @@ export function Ortho3DStage() {
 
     const width = container.clientWidth || 560;
     const height = container.clientHeight || 540;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75)
+    );
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = !isMobile;
+    if (!isMobile) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.99;
@@ -1494,16 +1499,18 @@ export function Ortho3DStage() {
 
     const keyLight = new THREE.DirectionalLight(0xfff6ea, 1.15);
     keyLight.position.set(7, 9, 7);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 28;
-    keyLight.shadow.camera.left = -6;
-    keyLight.shadow.camera.right = 6;
-    keyLight.shadow.camera.top = 7;
-    keyLight.shadow.camera.bottom = -7;
-    keyLight.shadow.bias = -0.0005;
+    keyLight.castShadow = !isMobile;
+    if (!isMobile) {
+      keyLight.shadow.mapSize.width = 1024;
+      keyLight.shadow.mapSize.height = 1024;
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 28;
+      keyLight.shadow.camera.left = -6;
+      keyLight.shadow.camera.right = 6;
+      keyLight.shadow.camera.top = 7;
+      keyLight.shadow.camera.bottom = -7;
+      keyLight.shadow.bias = -0.0005;
+    }
     scene.add(keyLight);
 
     const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.48);
@@ -2093,12 +2100,14 @@ export function Ortho3DStage() {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        camState.parallaxX = clamp(nx, -1.5, 1.5) * 0.12;
-        camState.parallaxY = clamp(ny, -1.5, 1.5) * 0.08;
+      if (!isMobile && e.pointerType !== "touch") {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          camState.parallaxX = clamp(nx, -1.5, 1.5) * 0.12;
+          camState.parallaxY = clamp(ny, -1.5, 1.5) * 0.08;
+        }
       }
 
       if (!camState.isDragging) return;
@@ -2283,30 +2292,24 @@ export function Ortho3DStage() {
     let frameCount = 0;
     let lastFpsTime = performance.now();
     let lastUiSync = 0;
+    let lastRenderSig = "";
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        lastTime = performance.now();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     const animate = (now: number) => {
       rafId = window.requestAnimationFrame(animate);
-      if (!isVisible) {
+      if (!isVisible || document.hidden) {
         lastTime = now;
         return;
       }
 
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
-      elapsed += dt;
-
-      frameCount++;
-      if (now - lastFpsTime >= 600) {
-        const fps = Math.min(
-          60,
-          Math.round((frameCount * 1000) / (now - lastFpsTime))
-        );
-        if (fpsCounterRef.current) {
-          fpsCounterRef.current.textContent = String(fps);
-        }
-        frameCount = 0;
-        lastFpsTime = now;
-      }
 
       const sig = camTargetSignalRef.current;
       if (sig.version !== lastSignalVersion) {
@@ -2323,6 +2326,17 @@ export function Ortho3DStage() {
       }
 
       const isKnee = activeModelRef.current === "knee";
+      const herniaActive = !isKnee && showHerniaRef.current;
+      const isActivelyAnimating =
+        autoRotateRef.current ||
+        autoMotionRef.current ||
+        camState.isDragging ||
+        herniaActive;
+
+      if (!isMobile || isActivelyAnimating) {
+        elapsed += dt;
+      }
+
       kneeRoot.visible = isKnee;
       spineRoot.visible = !isKnee;
 
@@ -2331,6 +2345,7 @@ export function Ortho3DStage() {
       }
 
       let currentKneeFlexRad = 0;
+      let currentDegForSig = 0;
       if (isKnee) {
         applyKneeViewMode(viewModeRef.current, showPatellaRef.current);
         let deg = kneeFlexRef.current;
@@ -2342,10 +2357,10 @@ export function Ortho3DStage() {
             setKneeFlexDeg(Math.round(deg));
           }
         }
+        currentDegForSig = deg;
         currentKneeFlexRad = applyKneeFlexionPose(deg);
       } else {
         applySpineViewMode(viewModeRef.current);
-        const herniaActive = showHerniaRef.current;
         if (herniaBulgeMesh) {
           herniaBulgeMesh.visible = herniaActive;
           if (herniaActive) {
@@ -2376,6 +2391,7 @@ export function Ortho3DStage() {
             setSpineBendDeg(Math.round(deg));
           }
         }
+        currentDegForSig = deg;
         applySpineBendPose(deg);
       }
 
@@ -2392,6 +2408,29 @@ export function Ortho3DStage() {
         2.7
       );
 
+      const cw = container.clientWidth || width;
+      const ch = container.clientHeight || height;
+
+      const renderSig = `${isKnee ? "k" : "s"}|${viewModeRef.current}|${showPatellaRef.current ? 1 : 0}|${showNervesRef.current ? 1 : 0}|${showHotspotsRef.current ? 1 : 0}|${tealHighlightRef.current ? 1 : 0}|${herniaActive ? 1 : 0}|${currentDegForSig.toFixed(1)}|${effTheta.toFixed(3)}|${effPhi.toFixed(3)}|${camState.radius.toFixed(2)}|${camState.targetY.toFixed(2)}|${cw}x${ch}`;
+
+      if (isMobile && !isActivelyAnimating && renderSig === lastRenderSig) {
+        return;
+      }
+      lastRenderSig = renderSig;
+
+      frameCount++;
+      if (now - lastFpsTime >= 600) {
+        const fps = Math.min(
+          60,
+          Math.round((frameCount * 1000) / (now - lastFpsTime))
+        );
+        if (fpsCounterRef.current) {
+          fpsCounterRef.current.textContent = String(fps);
+        }
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+
       camera.position.x =
         camState.radius * Math.sin(effPhi) * Math.sin(effTheta);
       camera.position.y =
@@ -2400,13 +2439,13 @@ export function Ortho3DStage() {
         camState.radius * Math.sin(effPhi) * Math.cos(effTheta);
       camera.lookAt(0, camState.targetY, 0);
 
-      kneeOrbitRing.rotation.z = elapsed * 0.18;
-      spineOrbitRing.rotation.z = elapsed * 0.18;
-      particles.rotation.y = elapsed * 0.06;
+      if (!isMobile || isActivelyAnimating) {
+        kneeOrbitRing.rotation.z = elapsed * 0.18;
+        spineOrbitRing.rotation.z = elapsed * 0.18;
+        particles.rotation.y = elapsed * 0.06;
+      }
 
       // Project active 3D anatomical hotspots
-      const cw = container.clientWidth || width;
-      const ch = container.clientHeight || height;
       const activeHotspots = isKnee ? KNEE_HOTSPOTS : SPINE_HOTSPOTS;
       activeHotspots.forEach((hs, idx) => {
         const btn = hotspotBtnRefs.current[idx];
@@ -2449,6 +2488,7 @@ export function Ortho3DStage() {
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       observer.disconnect();
       resizeObserver.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown);
