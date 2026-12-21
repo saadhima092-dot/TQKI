@@ -122,10 +122,11 @@ export default function DashboardPage() {
                 title="العودة للموقع الرئيسي"
               >
                 <img
-                  src="/images/logo.png"
+                  src="/images/logo.webp"
                   alt="Dr. Fellah Amar — Chirurgie orthopédique"
-                  width={720}
-                  height={335}
+                  width={420}
+                  height={195}
+                  decoding="async"
                   className="h-11 w-auto max-w-full object-contain"
                 />
               </Link>
@@ -136,10 +137,11 @@ export default function DashboardPage() {
                 title="Dr. Fellah Amar"
               >
                 <img
-                  src="/images/logo.png"
+                  src="/images/logo.webp"
                   alt="Dr. Fellah Amar"
-                  width={720}
-                  height={335}
+                  width={420}
+                  height={195}
+                  decoding="async"
                   className="w-full h-auto object-contain"
                 />
               </Link>
