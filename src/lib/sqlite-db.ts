@@ -1,8 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { createClient, type Client, type InValue, type Transaction } from "@libsql/client";
 import {
   ClinicSettings,
   ClinicStatus,
@@ -34,16 +33,93 @@ import {
   normalizePhoneDigits,
 } from "./seed-data";
 
-const DATA_DIR = process.env.VERCEL
-  ? path.join(os.tmpdir(), "ortho-clinic-data")
-  : path.join(process.cwd(), "data");
-const DB_PATH = path.join(DATA_DIR, "ortho-clinic-dz.sqlite");
 const TOKEN_SECRET =
   process.env.ORTHO_AUTH_SECRET || "dr-ammar-fallah-dz-hmac-secret-2026";
 
+type SqlExecutor = {
+  execute: (
+    stmt: string | { sql: string; args?: InValue[] }
+  ) => Promise<{ rows: Record<string, unknown>[]; rowsAffected: number }>;
+};
+
 declare global {
   // eslint-disable-next-line no-var
-  var __orthoDzSqliteDb: DatabaseSync | undefined;
+  var __orthoLibsqlClient: Client | undefined;
+  // eslint-disable-next-line no-var
+  var __orthoLibsqlReady: Promise<void> | undefined;
+}
+
+function getDatabaseConfig(): { url: string; authToken?: string } {
+  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+
+  if (tursoUrl) {
+    return {
+      url: tursoUrl,
+      authToken: tursoToken || undefined,
+    };
+  }
+
+  // Seamless local fallback during development/testing
+  const localDir = path.join(process.cwd(), "data");
+  fs.mkdirSync(localDir, { recursive: true });
+  return {
+    url: "file:./data/clinic.db",
+  };
+}
+
+function getClient(): Client {
+  if (!globalThis.__orthoLibsqlClient) {
+    const cfg = getDatabaseConfig();
+    globalThis.__orthoLibsqlClient = createClient(cfg);
+  }
+  return globalThis.__orthoLibsqlClient;
+}
+
+async function qAll<T = Record<string, unknown>>(
+  exec: SqlExecutor,
+  sql: string,
+  args: InValue[] = []
+): Promise<T[]> {
+  const res = await exec.execute({ sql, args });
+  return res.rows as unknown as T[];
+}
+
+async function qGet<T = Record<string, unknown>>(
+  exec: SqlExecutor,
+  sql: string,
+  args: InValue[] = []
+): Promise<T | undefined> {
+  const rows = await qAll<T>(exec, sql, args);
+  return rows[0];
+}
+
+async function qRun(
+  exec: SqlExecutor,
+  sql: string,
+  args: InValue[] = []
+): Promise<{ rowsAffected: number }> {
+  const res = await exec.execute({ sql, args });
+  return { rowsAffected: Number(res.rowsAffected ?? 0) };
+}
+
+async function withWriteTx<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
+  const client = await ensureDb();
+  const tx = await client.transaction("write");
+  try {
+    const result = await fn(tx);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    try {
+      await tx.rollback();
+    } catch {
+      // ignore rollback error if already closed
+    }
+    throw err;
+  } finally {
+    tx.close();
+  }
 }
 
 function hashSecret(secret: string, salt: string): string {
@@ -65,30 +141,12 @@ export function getTodayServerISO(): string {
   return `${y}-${m}-${d}`;
 }
 
-function addDaysISO(baseIso: string, deltaDays: number): string {
-  const [y, m, d] = baseIso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-
 function diffDaysISO(fromIso: string, toIso: string): number {
   const [y1, m1, d1] = fromIso.split("-").map(Number);
   const [y2, m2, d2] = toIso.split("-").map(Number);
   const t1 = Date.UTC(y1, m1 - 1, d1);
   const t2 = Date.UTC(y2, m2 - 1, d2);
   return Math.round((t2 - t1) / (1000 * 60 * 60 * 24));
-}
-
-function shiftMonthKey(monthKey: string, deltaMonths: number): string {
-  const [y, m] = monthKey.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + deltaMonths, 15));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(
-    2,
-    "0"
-  )}`;
 }
 
 export function signSessionToken(session: StaffSession): string {
@@ -139,18 +197,14 @@ export class DayClosedError extends Error {
   }
 }
 
-export function getDb(): DatabaseSync {
-  if (globalThis.__orthoDzSqliteDb) {
-    return globalThis.__orthoDzSqliteDb;
-  }
+// =========================================================================
+// Schema Initialization & Idempotent Migrations (Turso + Local SQLite)
+// =========================================================================
+async function initializeSchemaAndSeed(client: Client): Promise<void> {
+  await client.execute("PRAGMA foreign_keys = ON;");
 
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
+  const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
@@ -160,9 +214,8 @@ export function getDb(): DatabaseSync {
       display_name TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('doctor', 'secretary')),
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS patients (
+    )`,
+    `CREATE TABLE IF NOT EXISTS patients (
       id TEXT PRIMARY KEY,
       full_name TEXT NOT NULL,
       phone TEXT NOT NULL,
@@ -170,9 +223,8 @@ export function getDb(): DatabaseSync {
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS services (
+    )`,
+    `CREATE TABLE IF NOT EXISTS services (
       id TEXT PRIMARY KEY,
       code TEXT UNIQUE NOT NULL,
       name_ar TEXT NOT NULL,
@@ -180,10 +232,10 @@ export function getDb(): DatabaseSync {
       category TEXT NOT NULL CHECK (category IN ('visit', 'acte')),
       price REAL NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS visits (
+    )`,
+    `CREATE TABLE IF NOT EXISTS visits (
       id TEXT PRIMARY KEY,
       queue_number INTEGER NOT NULL,
       sort_order INTEGER NOT NULL,
@@ -200,12 +252,14 @@ export function getDb(): DatabaseSync {
       total_amount REAL NOT NULL DEFAULT 0,
       paid_amount REAL NOT NULL DEFAULT 0,
       debt_amount REAL NOT NULL DEFAULT 0,
+      is_manual_debt INTEGER NOT NULL DEFAULT 0,
+      recorded_by TEXT NOT NULL DEFAULT '',
+      hidden_from_queue INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (patient_id) REFERENCES patients(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS visit_services (
+    )`,
+    `CREATE TABLE IF NOT EXISTS visit_services (
       id TEXT PRIMARY KEY,
       visit_id TEXT NOT NULL,
       service_id TEXT NOT NULL,
@@ -215,9 +269,8 @@ export function getDb(): DatabaseSync {
       line_total REAL NOT NULL,
       FOREIGN KEY (visit_id) REFERENCES visits(id) ON DELETE CASCADE,
       FOREIGN KEY (service_id) REFERENCES services(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS payments (
+    )`,
+    `CREATE TABLE IF NOT EXISTS payments (
       id TEXT PRIMARY KEY,
       visit_id TEXT NOT NULL,
       patient_id TEXT NOT NULL,
@@ -229,9 +282,8 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL,
       FOREIGN KEY (visit_id) REFERENCES visits(id) ON DELETE CASCADE,
       FOREIGN KEY (patient_id) REFERENCES patients(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS daily_closings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS daily_closings (
       id TEXT PRIMARY KEY,
       closing_date TEXT UNIQUE NOT NULL,
       completed_visits_count INTEGER NOT NULL,
@@ -244,9 +296,8 @@ export function getDb(): DatabaseSync {
       note TEXT NOT NULL DEFAULT '',
       closed_by TEXT NOT NULL,
       closed_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS expenses (
+    )`,
+    `CREATE TABLE IF NOT EXISTS expenses (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       expense_type TEXT NOT NULL CHECK (expense_type IN ('fixed', 'variable')),
@@ -257,161 +308,149 @@ export function getDb(): DatabaseSync {
       note TEXT NOT NULL DEFAULT '',
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS clinic_settings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS clinic_settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS comparison_months (
+    )`,
+    `CREATE TABLE IF NOT EXISTS comparison_months (
       month_key TEXT PRIMARY KEY,
       created_at TEXT NOT NULL
-    );
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_visits_patient ON visits(patient_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_payments_visit ON payments(visit_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_expenses_month ON expenses(month_key)`,
+  ];
 
-    CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date);
-    CREATE INDEX IF NOT EXISTS idx_visits_patient ON visits(patient_id);
-    CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date);
-    CREATE INDEX IF NOT EXISTS idx_payments_visit ON payments(visit_id);
-    CREATE INDEX IF NOT EXISTS idx_expenses_month ON expenses(month_key);
-  `);
+  for (const stmt of ddlStatements) {
+    await client.execute(stmt);
+  }
 
-  // Safe idempotent schema migrations for standalone manual debts & recorded_by audit trail
-  const visitCols = db.prepare("PRAGMA table_info(visits)").all() as {
-    name: string;
-  }[];
+  // Safe idempotent column migrations for older existing DB files
+  const visitCols = await qAll<{ name: string }>(
+    client,
+    "PRAGMA table_info(visits)"
+  );
   const visitColNames = new Set(visitCols.map((c) => c.name));
   if (!visitColNames.has("is_manual_debt")) {
-    db.exec(
-      "ALTER TABLE visits ADD COLUMN is_manual_debt INTEGER NOT NULL DEFAULT 0;"
+    await client.execute(
+      "ALTER TABLE visits ADD COLUMN is_manual_debt INTEGER NOT NULL DEFAULT 0"
     );
   }
   if (!visitColNames.has("recorded_by")) {
-    db.exec("ALTER TABLE visits ADD COLUMN recorded_by TEXT NOT NULL DEFAULT '';");
+    await client.execute(
+      "ALTER TABLE visits ADD COLUMN recorded_by TEXT NOT NULL DEFAULT ''"
+    );
   }
   if (!visitColNames.has("hidden_from_queue")) {
-    db.exec(
-      "ALTER TABLE visits ADD COLUMN hidden_from_queue INTEGER NOT NULL DEFAULT 0;"
+    await client.execute(
+      "ALTER TABLE visits ADD COLUMN hidden_from_queue INTEGER NOT NULL DEFAULT 0"
     );
   }
 
-  const serviceCols = db.prepare("PRAGMA table_info(services)").all() as {
-    name: string;
-  }[];
+  const serviceCols = await qAll<{ name: string }>(
+    client,
+    "PRAGMA table_info(services)"
+  );
   const serviceColNames = new Set(serviceCols.map((c) => c.name));
   if (!serviceColNames.has("is_deleted")) {
-    db.exec(
-      "ALTER TABLE services ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;"
+    await client.execute(
+      "ALTER TABLE services ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0"
     );
   }
 
-  const userCountRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM users")
-    .get() as { cnt: number };
+  // Seed default Doctor & Secretary accounts, settings, services & current comparison month if empty
+  const userCntRow = await qGet<{ cnt: number }>(
+    client,
+    "SELECT COUNT(*) as cnt FROM users"
+  );
+  if (Number(userCntRow?.cnt ?? 0) === 0) {
+    await seedFreshDatabase(client);
+  } else {
+    // Ensure comparison_months has at least the current month when migrating an existing DB
+    const compInitRow = await qGet<{ value_json: string }>(
+      client,
+      "SELECT value_json FROM clinic_settings WHERE key = 'comparison_months_initialized'"
+    );
+    if (!compInitRow) {
+      const nowIso = new Date().toISOString();
+      const currentMonth = getTodayServerISO().slice(0, 7);
+      await qRun(
+        client,
+        "DELETE FROM payments WHERE id LIKE 'pay-hist-%'"
+      );
+      await qRun(
+        client,
+        "DELETE FROM visits WHERE id LIKE 'vis-hist-%'"
+      );
+      await qRun(
+        client,
+        "DELETE FROM expenses WHERE id LIKE 'exp-hist-%'"
+      );
+      await qRun(
+        client,
+        "INSERT OR IGNORE INTO comparison_months (month_key, created_at) VALUES (?, ?)",
+        [currentMonth, nowIso]
+      );
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('comparison_months_initialized', 'true', ?)",
+        [nowIso]
+      );
+    }
 
-  if (userCountRow.cnt === 0) {
-    seedInitialDatabase(db);
-  }
-
-  // One-time migration: remove hardcoded demo prior months and initialize comparison_months with ONLY the current month
-  const compInitRow = db
-    .prepare("SELECT value_json FROM clinic_settings WHERE key = 'comparison_months_initialized'")
-    .get() as { value_json: string } | undefined;
-
-  if (!compInitRow) {
-    const nowIso = new Date().toISOString();
-    const currentMonth = getTodayServerISO().slice(0, 7);
-    db.exec("BEGIN IMMEDIATE;");
-    try {
-      db.prepare("DELETE FROM payments WHERE id LIKE 'pay-hist-%'").run();
-      db.prepare("DELETE FROM visits WHERE id LIKE 'vis-hist-%'").run();
-      db.prepare("DELETE FROM expenses WHERE id LIKE 'exp-hist-%'").run();
-      db.prepare(
-        "INSERT OR IGNORE INTO comparison_months (month_key, created_at) VALUES (?, ?)"
-      ).run(currentMonth, nowIso);
-      db.prepare(
-        "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('comparison_months_initialized', 'true', ?)"
-      ).run(nowIso);
-      db.exec("COMMIT;");
-    } catch {
-      db.exec("ROLLBACK;");
+    // Ensure official Sétif contact settings migration ran once
+    const setifInitRow = await qGet<{ value_json: string }>(
+      client,
+      "SELECT value_json FROM clinic_settings WHERE key = 'settings_maps_hours_2026'"
+    );
+    if (!setifInitRow) {
+      const nowIso = new Date().toISOString();
+      const curRow = await qGet<{ value_json: string }>(
+        client,
+        "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+      );
+      const merged: ClinicSettings = {
+        ...DEFAULT_CLINIC_SETTINGS,
+        ...(curRow ? (JSON.parse(curRow.value_json) as Partial<ClinicSettings>) : {}),
+        doctorName: DEFAULT_CLINIC_SETTINGS.doctorName,
+        clinicName: DEFAULT_CLINIC_SETTINGS.clinicName,
+        subspecialty: DEFAULT_CLINIC_SETTINGS.subspecialty,
+        licenseNumber: DEFAULT_CLINIC_SETTINGS.licenseNumber,
+        phone: DEFAULT_CLINIC_SETTINGS.phone,
+        landline: DEFAULT_CLINIC_SETTINGS.landline,
+        whatsappNumber: DEFAULT_CLINIC_SETTINGS.whatsappNumber,
+        address: DEFAULT_CLINIC_SETTINGS.address,
+        workingHoursWeekdays: DEFAULT_CLINIC_SETTINGS.workingHoursWeekdays,
+        workingHoursFriday: DEFAULT_CLINIC_SETTINGS.workingHoursFriday,
+        googleMapsUrl: DEFAULT_CLINIC_SETTINGS.googleMapsUrl,
+        googleMapsEmbedUrl: DEFAULT_CLINIC_SETTINGS.googleMapsEmbedUrl,
+      };
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
+        [JSON.stringify(merged), nowIso]
+      );
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('settings_maps_hours_2026', 'true', ?)",
+        [nowIso]
+      );
     }
   }
-
-  // One-time migration: apply official Sétif clinic contact details & subspecialty
-  const setifInitRow = db
-    .prepare(
-      "SELECT value_json FROM clinic_settings WHERE key = 'settings_setif_official_2026'"
-    )
-    .get() as { value_json: string } | undefined;
-
-  if (!setifInitRow) {
-    const nowIso = new Date().toISOString();
-    const curRow = db
-      .prepare("SELECT value_json FROM clinic_settings WHERE key = 'general'")
-      .get() as { value_json: string } | undefined;
-    const merged: ClinicSettings = {
-      ...DEFAULT_CLINIC_SETTINGS,
-      ...(curRow ? (JSON.parse(curRow.value_json) as Partial<ClinicSettings>) : {}),
-      doctorName: DEFAULT_CLINIC_SETTINGS.doctorName,
-      clinicName: DEFAULT_CLINIC_SETTINGS.clinicName,
-      subspecialty: DEFAULT_CLINIC_SETTINGS.subspecialty,
-      licenseNumber: DEFAULT_CLINIC_SETTINGS.licenseNumber,
-      phone: DEFAULT_CLINIC_SETTINGS.phone,
-      landline: DEFAULT_CLINIC_SETTINGS.landline,
-      whatsappNumber: DEFAULT_CLINIC_SETTINGS.whatsappNumber,
-      address: DEFAULT_CLINIC_SETTINGS.address,
-      googleMapsUrl: DEFAULT_CLINIC_SETTINGS.googleMapsUrl,
-      googleMapsEmbedUrl: DEFAULT_CLINIC_SETTINGS.googleMapsEmbedUrl,
-    };
-    db.prepare(
-      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)"
-    ).run(JSON.stringify(merged), nowIso);
-    db.prepare(
-      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('settings_setif_official_2026', 'true', ?)"
-    ).run(nowIso);
-  }
-
-  // One-time migration: official Google Maps link & working hours (08:00 - 21:00, Friday closed official holiday)
-  const mapsHoursRow = db
-    .prepare(
-      "SELECT value_json FROM clinic_settings WHERE key = 'settings_maps_hours_2026'"
-    )
-    .get() as { value_json: string } | undefined;
-
-  if (!mapsHoursRow) {
-    const nowIso = new Date().toISOString();
-    const curRow = db
-      .prepare("SELECT value_json FROM clinic_settings WHERE key = 'general'")
-      .get() as { value_json: string } | undefined;
-    const merged: ClinicSettings = {
-      ...DEFAULT_CLINIC_SETTINGS,
-      ...(curRow ? (JSON.parse(curRow.value_json) as Partial<ClinicSettings>) : {}),
-      workingHoursWeekdays: DEFAULT_CLINIC_SETTINGS.workingHoursWeekdays,
-      workingHoursFriday: DEFAULT_CLINIC_SETTINGS.workingHoursFriday,
-      googleMapsUrl: DEFAULT_CLINIC_SETTINGS.googleMapsUrl,
-    };
-    db.prepare(
-      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)"
-    ).run(JSON.stringify(merged), nowIso);
-    db.prepare(
-      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('settings_maps_hours_2026', 'true', ?)"
-    ).run(nowIso);
-  }
-
-  globalThis.__orthoDzSqliteDb = db;
-  return db;
 }
 
-function seedInitialDatabase(db: DatabaseSync): void {
+async function seedFreshDatabase(client: Client): Promise<void> {
   const today = getTodayServerISO();
   const currentMonth = today.slice(0, 7);
   const nowIso = new Date().toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
+  const tx = await client.transaction("write");
   try {
-    // 1. Seed Users (Doctor + Secretary with Password & PIN)
+    // 1. Default Doctor & Secretary accounts (Password + PIN hashed via scrypt)
     const usersSeed: {
       id: string;
       username: string;
@@ -438,782 +477,213 @@ function seedInitialDatabase(db: DatabaseSync): void {
       },
     ];
 
-    const insertUser = db.prepare(`
-      INSERT INTO users (id, username, password_hash, salt, pin_hash, pin_salt, display_name, role, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
     for (const u of usersSeed) {
       const salt = crypto.randomBytes(16).toString("hex");
       const pinSalt = crypto.randomBytes(16).toString("hex");
-      insertUser.run(
-        u.id,
-        u.username,
-        hashSecret(u.password, salt),
-        salt,
-        hashSecret(u.pin, pinSalt),
-        pinSalt,
-        u.displayName,
-        u.role,
-        nowIso
+      await qRun(
+        tx,
+        `INSERT OR IGNORE INTO users (id, username, password_hash, salt, pin_hash, pin_salt, display_name, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          u.id,
+          u.username,
+          hashSecret(u.password, salt),
+          salt,
+          hashSecret(u.pin, pinSalt),
+          pinSalt,
+          u.displayName,
+          u.role,
+          nowIso,
+        ]
       );
     }
 
-    // 2. Seed Clinic Settings
-    const insertSetting = db.prepare(`
-      INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at)
-      VALUES (?, ?, ?)
-    `);
-    insertSetting.run(
-      "general",
-      JSON.stringify(DEFAULT_CLINIC_SETTINGS),
-      nowIso
+    // 2. Official Sétif Clinic Settings
+    await qRun(
+      tx,
+      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
+      [JSON.stringify(DEFAULT_CLINIC_SETTINGS), nowIso]
+    );
+    await qRun(
+      tx,
+      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('comparison_months_initialized', 'true', ?)",
+      [nowIso]
+    );
+    await qRun(
+      tx,
+      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('settings_maps_hours_2026', 'true', ?)",
+      [nowIso]
     );
 
-    // 3. Seed Services (Algerian pricing in DZD)
-    const insertService = db.prepare(`
-      INSERT INTO services (id, code, name_ar, name_fr, category, price, is_active, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    // 3. Initial Algerian Services (DZD)
     for (const s of INITIAL_SERVICES) {
-      insertService.run(
-        s.id,
-        s.code,
-        s.nameAr,
-        s.nameFr,
-        s.category,
-        s.price,
-        s.isActive ? 1 : 0,
-        s.sortOrder
+      await qRun(
+        tx,
+        `INSERT OR IGNORE INTO services (id, code, name_ar, name_fr, category, price, is_active, is_deleted, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        [
+          s.id,
+          s.code,
+          s.nameAr,
+          s.nameFr,
+          s.category,
+          s.price,
+          s.isActive ? 1 : 0,
+          s.sortOrder,
+        ]
       );
     }
 
-    // 4. Seed Realistic Algerian Patients
-    const patientsSeed = [
-      {
-        id: "pat-1",
-        fullName: "كريم بن يوسف",
-        phone: "0550 44 12 88",
-        age: 42,
-        notes: "كسر أسفل الكعبرة اليمنى — متابعة الجبس.",
-      },
-      {
-        id: "pat-2",
-        fullName: "فاطمة الزهراء بوزيد",
-        phone: "0661 78 32 10",
-        age: 61,
-        notes: "خشونة مفصل الركبة الثنائية — جلسات PRP.",
-      },
-      {
-        id: "pat-3",
-        fullName: "محمد أمين قاسم",
-        phone: "0770 91 45 23",
-        age: 29,
-        notes: "التواء الكاحل الأيسر أثناء مباراة كرة قدم.",
-      },
-      {
-        id: "pat-4",
-        fullName: "نادية لعروسي",
-        phone: "0554 22 67 90",
-        age: 54,
-        notes: "آلام أسفل الظهر وعرق النسا (L4-L5).",
-      },
-      {
-        id: "pat-5",
-        fullName: "الحاج علي مرابط",
-        phone: "0662 15 80 41",
-        age: 68,
-        notes: "خشونة الركبة اليمنى — دفع جزئي.",
-      },
-      {
-        id: "pat-6",
-        fullName: "سفيان حميدي",
-        phone: "0771 36 09 55",
-        age: 35,
-        notes: "كسر الترقوة — جلسة مراقبة.",
-      },
-      {
-        id: "pat-7",
-        fullName: "ياسمين بلقاسم",
-        phone: "0558 60 11 27",
-        age: 47,
-        notes: "آلام الكتف الأيمن وتكلّس الوتر.",
-      },
-    ];
-
-    const insertPatient = db.prepare(`
-      INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const p of patientsSeed) {
-      insertPatient.run(
-        p.id,
-        p.fullName,
-        p.phone,
-        p.age,
-        p.notes,
-        nowIso,
-        nowIso
-      );
-    }
-
-    const insertVisit = db.prepare(`
-      INSERT INTO visits (
-        id, queue_number, sort_order, patient_id, visit_date,
-        visit_type_code, visit_type_name, status, is_urgent, is_control,
-        complaint, base_price, actes_total, total_amount, paid_amount, debt_amount,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const insertVisitService = db.prepare(`
-      INSERT INTO visit_services (id, visit_id, service_id, service_name, unit_price, quantity, line_total)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const insertPayment = db.prepare(`
-      INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    // 5. Historical Prior Visits (including 3 ACTIVE DEBT cases & 1 patient inside 15-day Contrôle window!)
-    const dayMinus8 = addDaysISO(today, -8);
-    const dayMinus12 = addDaysISO(today, -12);
-    const dayMinus20 = addDaysISO(today, -20);
-    const dayMinus35 = addDaysISO(today, -35);
-
-    // Patient 1: Visited 8 days ago (within 15-day Contrôle window!) — Paid in full
-    insertVisit.run(
-      "vis-old-1",
-      1,
-      10,
-      "pat-1",
-      dayMinus8,
-      "consultation",
-      "فحص عادي",
-      "تم الفحص",
-      0,
-      0,
-      "كسر الساعد الأيمن — تركيب جبس فايبرجلاس",
-      2000,
-      3500,
-      5500,
-      5500,
-      0,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-old-1a",
-      "vis-old-1",
-      "srv-cast-fiber",
-      "جبس فايبرجلاس",
-      3500,
-      1,
-      3500
-    );
-    insertPayment.run(
-      "pay-old-1",
-      "vis-old-1",
-      "pat-1",
-      5500,
-      dayMinus8,
-      "visit_payment",
-      "دفع كامل عند الزيارة",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
+    // 4. Start comparison_months cleanly with ONLY the current month (no fake prior months!)
+    await qRun(
+      tx,
+      "INSERT OR IGNORE INTO comparison_months (month_key, created_at) VALUES (?, ?)",
+      [currentMonth, nowIso]
     );
 
-    // DEBT CASE #1: فاطمة الزهراء بوزيد (pat-2) — PRP 8000 + Consultation 2000 = 10000, Paid 6000 -> Debt 4000 دج
-    insertVisit.run(
-      "vis-debt-1",
-      2,
-      20,
-      "pat-2",
-      dayMinus12,
-      "consultation",
-      "فحص عادي",
-      "تم الفحص",
-      0,
-      0,
-      "حقن بلازما للركبة اليمنى (PRP)",
-      2000,
-      8000,
-      10000,
-      6000,
-      4000,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-debt-1a",
-      "vis-debt-1",
-      "srv-prp",
-      "حقن PRP",
-      8000,
-      1,
-      8000
-    );
-    insertPayment.run(
-      "pay-debt-1",
-      "vis-debt-1",
-      "pat-2",
-      6000,
-      dayMinus12,
-      "visit_payment",
-      "دفعة أولى — الباقي 4000 دج",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
-    );
-
-    // DEBT CASE #2: الحاج علي مرابط (pat-5) — Consultation 2000 + Fiberglass 3500 + Xray 1000 = 6500, Paid 3500 -> Debt 3000 دج
-    insertVisit.run(
-      "vis-debt-2",
-      3,
-      30,
-      "pat-5",
-      dayMinus20,
-      "consultation",
-      "فحص عادي",
-      "تم الفحص",
-      0,
-      0,
-      "شعر في مفصل الكاحل + جبس فايبرجلاس",
-      2000,
-      4500,
-      6500,
-      3500,
-      3000,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-debt-2a",
-      "vis-debt-2",
-      "srv-cast-fiber",
-      "جبس فايبرجلاس",
-      3500,
-      1,
-      3500
-    );
-    insertVisitService.run(
-      "vs-debt-2b",
-      "vis-debt-2",
-      "srv-xray-read",
-      "قراءة أشعة",
-      1000,
-      1,
-      1000
-    );
-    insertPayment.run(
-      "pay-debt-2",
-      "vis-debt-2",
-      "pat-5",
-      3500,
-      dayMinus20,
-      "visit_payment",
-      "دفع جزئي — الباقي 3000 دج",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
-    );
-
-    // DEBT CASE #3: ياسمين بلقاسم (pat-7) — Consultation 2000 + Xray 1000 + Dressing 500 = 3500, Paid 1500 -> Debt 2000 دج
-    insertVisit.run(
-      "vis-debt-3",
-      4,
-      40,
-      "pat-7",
-      dayMinus35,
-      "consultation",
-      "فحص عادي",
-      "تم الفحص",
-      0,
-      0,
-      "التهاب أوتار الكتف الأيمن",
-      2000,
-      1500,
-      3500,
-      1500,
-      2000,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-debt-3a",
-      "vis-debt-3",
-      "srv-xray-read",
-      "قراءة أشعة",
-      1000,
-      1,
-      1000
-    );
-    insertVisitService.run(
-      "vs-debt-3b",
-      "vis-debt-3",
-      "srv-dressing",
-      "ضماد طبي",
-      500,
-      1,
-      500
-    );
-    insertPayment.run(
-      "pay-debt-3",
-      "vis-debt-3",
-      "pat-7",
-      1500,
-      dayMinus35,
-      "visit_payment",
-      "دفعة أولى — الباقي 2000 دج",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
-    );
-
-    // Extra completed visits in current month (earlier days) for realistic monthly chart
-    const currentMonthEarlierDays = [
-      { id: "vis-cm-1", pat: "pat-3", offset: -3, total: 2000, acts: [] as string[] },
-      { id: "vis-cm-2", pat: "pat-4", offset: -2, total: 3000, acts: ["srv-xray-read"] },
-      { id: "vis-cm-3", pat: "pat-6", offset: -1, total: 10000, acts: ["srv-prp"] },
-    ];
-    for (let i = 0; i < currentMonthEarlierDays.length; i++) {
-      const c = currentMonthEarlierDays[i];
-      const dt = addDaysISO(today, c.offset);
-      const actesSum = c.total - 2000;
-      insertVisit.run(
-        c.id,
-        i + 1,
-        (i + 1) * 10,
-        c.pat,
-        dt,
-        "consultation",
-        "فحص عادي",
-        "تم الفحص",
-        0,
-        0,
-        "فحص طبي روتيني",
-        2000,
-        actesSum,
-        c.total,
-        c.total,
-        0,
-        nowIso,
-        nowIso
-      );
-      for (const sid of c.acts) {
-        const srv = INITIAL_SERVICES.find((s) => s.id === sid)!;
-        insertVisitService.run(
-          `vs-${c.id}-${sid}`,
-          c.id,
-          srv.id,
-          srv.nameAr,
-          srv.price,
-          1,
-          srv.price
-        );
-      }
-      insertPayment.run(
-        `pay-${c.id}`,
-        c.id,
-        c.pat,
-        c.total,
-        dt,
-        "visit_payment",
-        "دفع نقدي كامل",
-        "أمينة بن علي (السكرتيرة)",
-        nowIso
-      );
-    }
-
-    // Initialize comparison_months with ONLY the current month (no hardcoded prior demo months!)
-    db.prepare(
-      "INSERT OR IGNORE INTO comparison_months (month_key, created_at) VALUES (?, ?)"
-    ).run(currentMonth, nowIso);
-    db.prepare(
-      "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('comparison_months_initialized', 'true', ?)"
-    ).run(nowIso);
-
-    // 6. Seed TODAY'S Live Queue (mixed completed, in-exam, waiting, urgent & control!)
-    // #1 Completed today (2000 + 1000 = 3000, paid 3000)
-    insertVisit.run(
-      "vis-today-1",
-      1,
-      10,
-      "pat-3",
-      today,
-      "consultation",
-      "فحص عادي",
-      "تم الفحص",
-      0,
-      0,
-      "فحص التواء الكاحل الأيسر + قراءة أشعة",
-      2000,
-      1000,
-      3000,
-      3000,
-      0,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-today-1a",
-      "vis-today-1",
-      "srv-xray-read",
-      "قراءة أشعة",
-      1000,
-      1,
-      1000
-    );
-    insertPayment.run(
-      "pay-today-1",
-      "vis-today-1",
-      "pat-3",
-      3000,
-      today,
-      "visit_payment",
-      "دفع كامل كاش",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
-    );
-
-    // #2 Currently Inside Exam Room! (Consultation + Dressing = 2500, paid 2500)
-    insertVisit.run(
-      "vis-today-2",
-      2,
-      20,
-      "pat-4",
-      today,
-      "consultation",
-      "فحص عادي",
-      "داخل الفحص",
-      0,
-      0,
-      "متابعة آلام أسفل الظهر وتغيير ضماد",
-      2000,
-      500,
-      2500,
-      2500,
-      0,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-today-2a",
-      "vis-today-2",
-      "srv-dressing",
-      "ضماد طبي",
-      500,
-      1,
-      500
-    );
-    insertPayment.run(
-      "pay-today-2",
-      "vis-today-2",
-      "pat-4",
-      2500,
-      today,
-      "visit_payment",
-      "مدفوع عند الاستقبال",
-      "أمينة بن علي (السكرتيرة)",
-      nowIso
-    );
-
-    // #3 Waiting — كريم بن يوسف (Contrôle within 15 days! 0 دج)
-    insertVisit.run(
-      "vis-today-3",
-      3,
-      30,
-      "pat-1",
-      today,
-      "controle",
-      "مراقبة",
-      "في الانتظار",
-      0,
-      1,
-      "مراقبة بعد 8 أيام من تركيب جبس الفايبرجلاس",
-      0,
-      0,
-      0,
-      0,
-      0,
-      nowIso,
-      nowIso
-    );
-
-    // #4 Waiting — سفيان حميدي (Consultation 2000 + Cast Removal 1000 = 3000, unpaid yet)
-    insertVisit.run(
-      "vis-today-4",
-      4,
-      40,
-      "pat-6",
-      today,
-      "consultation",
-      "فحص عادي",
-      "في الانتظار",
-      0,
-      0,
-      "فحص ونزع جبس الترقوة",
-      2000,
-      1000,
-      3000,
-      0,
-      3000,
-      nowIso,
-      nowIso
-    );
-    insertVisitService.run(
-      "vs-today-4a",
-      "vis-today-4",
-      "srv-cast-remove",
-      "نزع الجبس",
-      1000,
-      1,
-      1000
-    );
-
-    // #5 Waiting — فاطمة الزهراء بوزيد (has prior debt 4000 دج -> triggers red alert!)
-    insertVisit.run(
-      "vis-today-5",
-      5,
-      50,
-      "pat-2",
-      today,
-      "controle",
-      "مراقبة",
-      "في الانتظار",
-      0,
-      1,
-      "مراقبة الركبة بعد حقن PRP",
-      0,
-      0,
-      0,
-      0,
-      0,
-      nowIso,
-      nowIso
-    );
-
-    // 7. Seed Current Month Expenses (Fixed + Variable)
-    const insertExpense = db.prepare(`
-      INSERT INTO expenses (id, title, expense_type, category, amount, expense_date, month_key, note, created_by, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const expensesSeed: {
-      id: string;
-      title: string;
-      type: ExpenseType;
-      category: string;
-      amount: number;
-      day: string;
-      note: string;
-    }[] = [
-      {
-        id: "exp-cur-1",
-        title: "كراء العيادة — وسط المدينة",
-        type: "fixed",
-        category: "الكراء",
-        amount: 60000,
-        day: `${currentMonth}-01`,
-        note: "الإيجار الشهري للعيادة",
-      },
-      {
-        id: "exp-cur-2",
-        title: "راتب السكرتيرة الشهري",
-        type: "fixed",
-        category: "راتب السكرتيرة",
-        amount: 35000,
-        day: `${currentMonth}-01`,
-        note: "راتب الاستقبال وتسيير الطابور",
-      },
-      {
-        id: "exp-cur-3",
-        title: "فواتير الكهرباء والماء والإنترنت",
-        type: "fixed",
-        category: "الكهرباء والماء والإنترنت",
-        amount: 8500,
-        day: `${currentMonth}-03`,
-        note: "سونلغاز + اتصالات الجزائر",
-      },
-      {
-        id: "exp-cur-4",
-        title: "اشتراك الضمان الاجتماعي (CASNOS)",
-        type: "fixed",
-        category: "الضمان الاجتماعي (CASNOS)",
-        amount: 12000,
-        day: `${currentMonth}-05`,
-        note: "القسط الشهري التقديري",
-      },
-      {
-        id: "exp-cur-5",
-        title: "شراء لفافات جبس فايبرجلاس وأنابيب PRP",
-        type: "variable",
-        category: "شراء جبس وحقن وضمادات",
-        amount: 24500,
-        day: today,
-        note: "توريد ممون مستلزمات طبية",
-      },
-      {
-        id: "exp-cur-6",
-        title: "صيانة طابعة الوصفات وتنظيف العيادة",
-        type: "variable",
-        category: "صيانة",
-        amount: 4500,
-        day: addDaysISO(today, -1),
-        note: "صيانة دورية",
-      },
-    ];
-
-    for (const e of expensesSeed) {
-      insertExpense.run(
-        e.id,
-        e.title,
-        e.type,
-        e.category,
-        e.amount,
-        e.day,
-        currentMonth,
-        e.note,
-        "د. عمار فلاح",
-        nowIso
-      );
-    }
-
-    db.exec("COMMIT;");
+    await tx.commit();
   } catch (err) {
-    db.exec("ROLLBACK;");
+    try {
+      await tx.rollback();
+    } catch {
+      // ignore
+    }
     throw err;
+  } finally {
+    tx.close();
   }
 }
 
+export async function ensureDb(): Promise<Client> {
+  const client = getClient();
+  if (!globalThis.__orthoLibsqlReady) {
+    globalThis.__orthoLibsqlReady = initializeSchemaAndSeed(client).catch(
+      (err) => {
+        globalThis.__orthoLibsqlReady = undefined;
+        throw err;
+      }
+    );
+  }
+  await globalThis.__orthoLibsqlReady;
+  return client;
+}
+
 // =========================================================================
-// Auth & Settings Helpers
+// Auth
 // =========================================================================
-export function authenticateUserInDb(
-  identifier: string,
+export async function authenticateUserInDb(
+  username: string,
   secret: string,
-  mode: "password" | "pin" = "password"
-): StaffSession | null {
-  const db = getDb();
-  const normalized = identifier.trim().toLowerCase();
-  const cleanSecret = secret.trim();
+  mode: "password" | "pin"
+): Promise<StaffSession | null> {
+  const db = await ensureDb();
+  const cleanUser = username.trim().toLowerCase();
+  const userRow = await qGet<{
+    id: string;
+    username: string;
+    password_hash: string;
+    salt: string;
+    pin_hash: string;
+    pin_salt: string;
+    display_name: string;
+    role: StaffRole;
+  }>(db, "SELECT * FROM users WHERE LOWER(username) = ?", [cleanUser]);
+
+  if (!userRow) return null;
 
   if (mode === "pin") {
-    const rows = db
-      .prepare(
-        "SELECT id, username, pin_hash, pin_salt, display_name, role FROM users"
-      )
-      .all() as {
-      id: string;
-      username: string;
-      pin_hash: string;
-      pin_salt: string;
-      display_name: string;
-      role: StaffRole;
-    }[];
-
-    for (const row of rows) {
-      if (normalized && row.username.toLowerCase() !== normalized) continue;
-      if (safeEqualHex(hashSecret(cleanSecret, row.pin_salt), row.pin_hash)) {
-        return {
-          uid: row.id,
-          username: row.username,
-          displayName: row.display_name,
-          role: row.role,
-        };
-      }
-    }
-    return null;
-  }
-
-  const row = db
-    .prepare(
-      "SELECT id, username, password_hash, salt, display_name, role FROM users WHERE lower(username) = ?"
-    )
-    .get(normalized) as
-    | {
-        id: string;
-        username: string;
-        password_hash: string;
-        salt: string;
-        display_name: string;
-        role: StaffRole;
-      }
-    | undefined;
-
-  if (!row) return null;
-  if (!safeEqualHex(hashSecret(cleanSecret, row.salt), row.password_hash)) {
-    return null;
+    const computed = hashSecret(secret.trim(), userRow.pin_salt);
+    if (!safeEqualHex(computed, userRow.pin_hash)) return null;
+  } else {
+    const computed = hashSecret(secret, userRow.salt);
+    if (!safeEqualHex(computed, userRow.password_hash)) return null;
   }
 
   return {
-    uid: row.id,
-    username: row.username,
-    displayName: row.display_name,
-    role: row.role,
+    uid: userRow.id,
+    username: userRow.username,
+    displayName: userRow.display_name,
+    role: userRow.role,
   };
 }
 
-export function getClinicSettings(): ClinicSettings {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT value_json FROM clinic_settings WHERE key = 'general'")
-    .get() as { value_json: string } | undefined;
-
+// =========================================================================
+// Clinic Settings & Status
+// =========================================================================
+export async function getClinicSettings(): Promise<ClinicSettings> {
+  const db = await ensureDb();
+  const row = await qGet<{ value_json: string }>(
+    db,
+    "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+  );
   if (!row) return { ...DEFAULT_CLINIC_SETTINGS };
   try {
-    const parsed = JSON.parse(row.value_json) as Partial<ClinicSettings>;
     return {
       ...DEFAULT_CLINIC_SETTINGS,
-      ...parsed,
+      ...(JSON.parse(row.value_json) as Partial<ClinicSettings>),
     };
   } catch {
     return { ...DEFAULT_CLINIC_SETTINGS };
   }
 }
 
-export function setClinicStatusInDb(status: ClinicStatus): ClinicSettings {
-  const db = getDb();
-  const current = getClinicSettings();
-  const next: ClinicSettings = { ...current, clinicStatus: status };
-  db.prepare(
-    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)"
-  ).run(JSON.stringify(next), new Date().toISOString());
-  return next;
+export async function setClinicStatusInDb(
+  status: ClinicStatus
+): Promise<ClinicSettings> {
+  const db = await ensureDb();
+  const current = await getClinicSettings();
+  const updated: ClinicSettings = { ...current, clinicStatus: status };
+  await qRun(
+    db,
+    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
+    [JSON.stringify(updated), new Date().toISOString()]
+  );
+  return updated;
 }
 
-export function updateClinicSettingsInDb(
-  partial: Partial<ClinicSettings>
-): ClinicSettings {
-  const db = getDb();
-  const current = getClinicSettings();
-  const next: ClinicSettings = {
+export async function updateClinicSettingsInDb(
+  patch: Partial<ClinicSettings>
+): Promise<ClinicSettings> {
+  const db = await ensureDb();
+  const current = await getClinicSettings();
+  const updated: ClinicSettings = {
     ...current,
-    ...partial,
-    currency: (partial.currency ?? current.currency).trim() || "دج",
+    ...patch,
     controlWindowDays: Math.max(
       1,
-      Number(partial.controlWindowDays ?? current.controlWindowDays) || 15
+      Math.min(60, Number(patch.controlWindowDays ?? current.controlWindowDays))
     ),
     avgMinutesPerVisit: Math.max(
       5,
-      Number(partial.avgMinutesPerVisit ?? current.avgMinutesPerVisit) || 15
+      Math.min(
+        60,
+        Number(patch.avgMinutesPerVisit ?? current.avgMinutesPerVisit)
+      )
     ),
   };
-  db.prepare(
-    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)"
-  ).run(JSON.stringify(next), new Date().toISOString());
-  return next;
+  await qRun(
+    db,
+    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
+    [JSON.stringify(updated), new Date().toISOString()]
+  );
+  return updated;
 }
 
-export function isDayClosed(date: string): boolean {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id FROM daily_closings WHERE closing_date = ?")
-    .get(date) as { id: string } | undefined;
+export async function isDayClosed(
+  date: string,
+  exec?: SqlExecutor
+): Promise<boolean> {
+  const db = exec ?? (await ensureDb());
+  const row = await qGet<{ id: string }>(
+    db,
+    "SELECT id FROM daily_closings WHERE closing_date = ?",
+    [date]
+  );
   return Boolean(row);
 }
 
-function assertDayOpen(date: string): void {
-  if (isDayClosed(date)) {
+async function assertDayOpen(date: string, exec?: SqlExecutor): Promise<void> {
+  if (await isDayClosed(date, exec)) {
     throw new DayClosedError(date);
   }
 }
@@ -1221,13 +691,9 @@ function assertDayOpen(date: string): void {
 // =========================================================================
 // Services
 // =========================================================================
-export function getServicesInDb(): ServiceItem[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      "SELECT id, code, name_ar, name_fr, category, price, is_active, sort_order FROM services WHERE is_deleted = 0 ORDER BY sort_order ASC, name_ar ASC"
-    )
-    .all() as {
+export async function getServicesInDb(): Promise<ServiceItem[]> {
+  const db = await ensureDb();
+  const rows = await qAll<{
     id: string;
     code: string;
     name_ar: string;
@@ -1236,21 +702,24 @@ export function getServicesInDb(): ServiceItem[] {
     price: number;
     is_active: number;
     sort_order: number;
-  }[];
+  }>(
+    db,
+    "SELECT id, code, name_ar, name_fr, category, price, is_active, sort_order FROM services WHERE is_deleted = 0 ORDER BY sort_order ASC, name_ar ASC"
+  );
 
   return rows.map((r) => ({
-    id: r.id,
-    code: r.code,
-    nameAr: r.name_ar,
-    nameFr: r.name_fr,
+    id: String(r.id),
+    code: String(r.code),
+    nameAr: String(r.name_ar),
+    nameFr: String(r.name_fr ?? ""),
     category: r.category,
     price: Number(r.price),
-    isActive: r.is_active === 1,
-    sortOrder: r.sort_order,
+    isActive: Number(r.is_active) === 1,
+    sortOrder: Number(r.sort_order),
   }));
 }
 
-export function upsertServiceInDb(input: {
+export async function upsertServiceInDb(input: {
   id?: string;
   code: string;
   nameAr: string;
@@ -1258,19 +727,21 @@ export function upsertServiceInDb(input: {
   category: "visit" | "acte";
   price: number;
   isActive?: boolean;
-}): ServiceItem[] {
-  const db = getDb();
+}): Promise<ServiceItem[]> {
+  const db = await ensureDb();
   const cleanPrice = Math.max(0, Number(input.price) || 0);
   if (input.id) {
-    db.prepare(
-      "UPDATE services SET name_ar = ?, name_fr = ?, category = ?, price = ?, is_active = ? WHERE id = ?"
-    ).run(
-      input.nameAr.trim(),
-      (input.nameFr ?? "").trim(),
-      input.category,
-      cleanPrice,
-      input.isActive === false ? 0 : 1,
-      input.id
+    await qRun(
+      db,
+      "UPDATE services SET name_ar = ?, name_fr = ?, category = ?, price = ?, is_active = ? WHERE id = ?",
+      [
+        input.nameAr.trim(),
+        (input.nameFr ?? "").trim(),
+        input.category,
+        cleanPrice,
+        input.isActive === false ? 0 : 1,
+        input.id,
+      ]
     );
   } else {
     const id = `srv-${Date.now()}`;
@@ -1278,22 +749,31 @@ export function upsertServiceInDb(input: {
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, "_");
-    db.prepare(
-      "INSERT INTO services (id, code, name_ar, name_fr, category, price, is_active, sort_order) VALUES (?, ?, ?, ?, ?, ?, 1, 50)"
-    ).run(id, code || id, input.nameAr.trim(), (input.nameFr ?? "").trim(), input.category, cleanPrice);
+    await qRun(
+      db,
+      "INSERT INTO services (id, code, name_ar, name_fr, category, price, is_active, is_deleted, sort_order) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 50)",
+      [
+        id,
+        code || id,
+        input.nameAr.trim(),
+        (input.nameFr ?? "").trim(),
+        input.category,
+        cleanPrice,
+      ]
+    );
   }
   return getServicesInDb();
 }
 
-export function deleteServiceInDb(serviceId: string): {
+export async function deleteServiceInDb(serviceId: string): Promise<{
   mode: "deleted" | "archived";
-} {
-  const db = getDb();
-  const srv = db
-    .prepare("SELECT id, code, category FROM services WHERE id = ?")
-    .get(serviceId) as
-    | { id: string; code: string; category: "visit" | "acte" }
-    | undefined;
+}> {
+  const db = await ensureDb();
+  const srv = await qGet<{ id: string; code: string; category: "visit" | "acte" }>(
+    db,
+    "SELECT id, code, category FROM services WHERE id = ?",
+    [serviceId]
+  );
 
   if (!srv) {
     throw new Error("الإجراء أو الخدمة غير موجودة.");
@@ -1304,43 +784,44 @@ export function deleteServiceInDb(serviceId: string): {
     );
   }
 
-  const vsUsage = db
-    .prepare("SELECT COUNT(*) as c FROM visit_services WHERE service_id = ?")
-    .get(srv.id) as { c: number };
+  const vsUsage = await qGet<{ c: number }>(
+    db,
+    "SELECT COUNT(*) as c FROM visit_services WHERE service_id = ?",
+    [srv.id]
+  );
   const visitUsage =
     srv.category === "visit"
-      ? (db
-          .prepare("SELECT COUNT(*) as c FROM visits WHERE visit_type_code = ?")
-          .get(srv.code) as { c: number })
+      ? await qGet<{ c: number }>(
+          db,
+          "SELECT COUNT(*) as c FROM visits WHERE visit_type_code = ?",
+          [srv.code]
+        )
       : { c: 0 };
 
-  const totalUsage = Number(vsUsage.c || 0) + Number(visitUsage.c || 0);
+  const totalUsage = Number(vsUsage?.c || 0) + Number(visitUsage?.c || 0);
 
   if (totalUsage > 0) {
-    // Soft delete to protect historical visits & invoices
-    db.prepare(
-      "UPDATE services SET is_active = 0, is_deleted = 1 WHERE id = ?"
-    ).run(srv.id);
+    await qRun(
+      db,
+      "UPDATE services SET is_active = 0, is_deleted = 1 WHERE id = ?",
+      [srv.id]
+    );
     return { mode: "archived" };
   }
 
-  db.prepare("DELETE FROM services WHERE id = ?").run(srv.id);
+  await qRun(db, "DELETE FROM services WHERE id = ?", [srv.id]);
   return { mode: "deleted" };
 }
 
 // =========================================================================
-// Patients & Smart Alerts (15-day Contrôle window + Total Debt)
+// Patients (with 15-day Contrôle Alert & Total Debt Alert)
 // =========================================================================
-export function getPatientsSummaryInDb(): PatientSummary[] {
-  const db = getDb();
+export async function getPatientsSummaryInDb(): Promise<PatientSummary[]> {
+  const db = await ensureDb();
   const today = getTodayServerISO();
-  const settings = getClinicSettings();
+  const settings = await getClinicSettings();
 
-  const patientRows = db
-    .prepare(
-      "SELECT id, full_name, phone, age, notes, created_at, updated_at FROM patients ORDER BY full_name ASC"
-    )
-    .all() as {
+  const patientRows = await qAll<{
     id: string;
     full_name: string;
     phone: string;
@@ -1348,31 +829,34 @@ export function getPatientsSummaryInDb(): PatientSummary[] {
     notes: string;
     created_at: string;
     updated_at: string;
-  }[];
+  }>(
+    db,
+    "SELECT id, full_name, phone, age, notes, created_at, updated_at FROM patients ORDER BY full_name ASC"
+  );
 
-  const statsRows = db
-    .prepare(`
-      SELECT
-        patient_id,
-        MAX(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 AND visit_date < ? THEN visit_date END) as last_prior_date,
-        MAX(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 THEN visit_date END) as last_any_date,
-        SUM(CASE WHEN status NOT IN ('ملغى', 'بانتظار الدفع', 'غائب') THEN debt_amount ELSE 0 END) as total_debt,
-        COUNT(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 THEN 1 END) as visits_count
-      FROM visits
-      GROUP BY patient_id
-    `)
-    .all(today) as {
+  const statsRows = await qAll<{
     patient_id: string;
     last_prior_date: string | null;
     last_any_date: string | null;
     total_debt: number | null;
     visits_count: number;
-  }[];
+  }>(
+    db,
+    `SELECT
+      patient_id,
+      MAX(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 AND visit_date < ? THEN visit_date END) as last_prior_date,
+      MAX(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 THEN visit_date END) as last_any_date,
+      SUM(CASE WHEN status NOT IN ('ملغى', 'بانتظار الدفع', 'غائب') THEN debt_amount ELSE 0 END) as total_debt,
+      COUNT(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 THEN 1 END) as visits_count
+     FROM visits
+     GROUP BY patient_id`,
+    [today]
+  );
 
-  const statsMap = new Map(statsRows.map((s) => [s.patient_id, s]));
+  const statsMap = new Map(statsRows.map((s) => [String(s.patient_id), s]));
 
   return patientRows.map((p) => {
-    const st = statsMap.get(p.id);
+    const st = statsMap.get(String(p.id));
     const refDate = st?.last_prior_date ?? st?.last_any_date ?? null;
     const daysSince = refDate ? diffDaysISO(refDate, today) : null;
     const isWithinControlWindow =
@@ -1382,18 +866,18 @@ export function getPatientsSummaryInDb(): PatientSummary[] {
       diffDaysISO(st.last_prior_date, today) >= 0;
 
     return {
-      id: p.id,
-      fullName: p.full_name,
-      phone: p.phone,
-      age: p.age,
-      notes: p.notes,
+      id: String(p.id),
+      fullName: String(p.full_name),
+      phone: String(p.phone),
+      age: p.age === null || p.age === undefined ? null : Number(p.age),
+      notes: String(p.notes ?? ""),
       lastVisitDate: refDate,
       daysSinceLastVisit: daysSince,
       isWithinControlWindow,
       totalDebt: Math.max(0, Number(st?.total_debt ?? 0)),
       visitsCount: Number(st?.visits_count ?? 0),
-      createdAt: p.created_at,
-      updatedAt: p.updated_at,
+      createdAt: String(p.created_at),
+      updatedAt: String(p.updated_at),
     };
   });
 }
@@ -1401,69 +885,54 @@ export function getPatientsSummaryInDb(): PatientSummary[] {
 // =========================================================================
 // Visits & Queue
 // =========================================================================
-function recalcVisitFinancials(db: DatabaseSync, visitId: string): void {
-  const visitRow = db
-    .prepare("SELECT base_price FROM visits WHERE id = ?")
-    .get(visitId) as { base_price: number } | undefined;
+async function recalcVisitFinancials(
+  exec: SqlExecutor,
+  visitId: string
+): Promise<void> {
+  const visitRow = await qGet<{ base_price: number }>(
+    exec,
+    "SELECT base_price FROM visits WHERE id = ?",
+    [visitId]
+  );
   if (!visitRow) return;
 
-  const actesRow = db
-    .prepare(
-      "SELECT COALESCE(SUM(line_total), 0) as total FROM visit_services WHERE visit_id = ?"
-    )
-    .get(visitId) as { total: number };
-  const paidRow = db
-    .prepare(
-      "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?"
-    )
-    .get(visitId) as { total: number };
+  const actesRow = await qGet<{ total: number }>(
+    exec,
+    "SELECT COALESCE(SUM(line_total), 0) as total FROM visit_services WHERE visit_id = ?",
+    [visitId]
+  );
+  const paidRow = await qGet<{ total: number }>(
+    exec,
+    "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?",
+    [visitId]
+  );
 
-  const actesTotal = Number(actesRow.total || 0);
+  const actesTotal = Number(actesRow?.total || 0);
   const totalAmount = Number(visitRow.base_price || 0) + actesTotal;
-  const paidAmount = Number(paidRow.total || 0);
+  const paidAmount = Number(paidRow?.total || 0);
   const debtAmount = Math.max(0, totalAmount - paidAmount);
 
-  db.prepare(`
-    UPDATE visits
-    SET actes_total = ?, total_amount = ?, paid_amount = ?, debt_amount = ?, updated_at = ?
-    WHERE id = ?
-  `).run(
-    actesTotal,
-    totalAmount,
-    paidAmount,
-    debtAmount,
-    new Date().toISOString(),
-    visitId
+  await qRun(
+    exec,
+    `UPDATE visits
+     SET actes_total = ?, total_amount = ?, paid_amount = ?, debt_amount = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      actesTotal,
+      totalAmount,
+      paidAmount,
+      debtAmount,
+      new Date().toISOString(),
+      visitId,
+    ]
   );
 }
 
-export function getVisitsForDate(date: string): VisitRecord[] {
-  const db = getDb();
-  const settings = getClinicSettings();
+export async function getVisitsForDate(date: string): Promise<VisitRecord[]> {
+  const db = await ensureDb();
+  const settings = await getClinicSettings();
 
-  const rows = db
-    .prepare(`
-      SELECT
-        v.*,
-        p.full_name as patient_name,
-        p.phone as patient_phone,
-        p.age as patient_age
-      FROM visits v
-      JOIN patients p ON p.id = v.patient_id
-      WHERE v.visit_date = ? AND v.is_manual_debt = 0 AND v.hidden_from_queue = 0
-      ORDER BY
-        CASE v.status
-          WHEN 'داخل الفحص' THEN 0
-          WHEN 'بانتظار الدفع' THEN 1
-          WHEN 'في الانتظار' THEN 2
-          WHEN 'تم الفحص' THEN 3
-          WHEN 'غائب' THEN 4
-          ELSE 5
-        END ASC,
-        v.sort_order ASC,
-        v.queue_number ASC
-    `)
-    .all(date) as {
+  const rows = await qAll<{
     id: string;
     queue_number: number;
     sort_order: number;
@@ -1485,16 +954,31 @@ export function getVisitsForDate(date: string): VisitRecord[] {
     patient_name: string;
     patient_phone: string;
     patient_age: number | null;
-  }[];
+  }>(
+    db,
+    `SELECT
+      v.*,
+      p.full_name as patient_name,
+      p.phone as patient_phone,
+      p.age as patient_age
+     FROM visits v
+     JOIN patients p ON p.id = v.patient_id
+     WHERE v.visit_date = ? AND v.is_manual_debt = 0 AND v.hidden_from_queue = 0
+     ORDER BY
+       CASE v.status
+         WHEN 'داخل الفحص' THEN 0
+         WHEN 'بانتظار الدفع' THEN 1
+         WHEN 'في الانتظار' THEN 2
+         WHEN 'تم الفحص' THEN 3
+         WHEN 'غائب' THEN 4
+         ELSE 5
+       END ASC,
+       v.sort_order ASC,
+       v.queue_number ASC`,
+    [date]
+  );
 
-  const serviceRows = db
-    .prepare(`
-      SELECT vs.*
-      FROM visit_services vs
-      JOIN visits v ON v.id = vs.visit_id
-      WHERE v.visit_date = ?
-    `)
-    .all(date) as {
+  const serviceRows = await qAll<{
     id: string;
     visit_id: string;
     service_id: string;
@@ -1502,86 +986,104 @@ export function getVisitsForDate(date: string): VisitRecord[] {
     unit_price: number;
     quantity: number;
     line_total: number;
-  }[];
+  }>(
+    db,
+    `SELECT vs.*
+     FROM visit_services vs
+     JOIN visits v ON v.id = vs.visit_id
+     WHERE v.visit_date = ?`,
+    [date]
+  );
 
   const servicesByVisit = new Map<string, VisitServiceLine[]>();
-  for (const s of serviceRows) {
-    const list = servicesByVisit.get(s.visit_id) ?? [];
+  for (const sr of serviceRows) {
+    const vid = String(sr.visit_id);
+    const list = servicesByVisit.get(vid) ?? [];
     list.push({
-      id: s.id,
-      visitId: s.visit_id,
-      serviceId: s.service_id,
-      serviceName: s.service_name,
-      unitPrice: Number(s.unit_price),
-      quantity: Number(s.quantity),
-      lineTotal: Number(s.line_total),
+      id: String(sr.id),
+      visitId: vid,
+      serviceId: String(sr.service_id),
+      serviceName: String(sr.service_name),
+      unitPrice: Number(sr.unit_price),
+      quantity: Number(sr.quantity),
+      lineTotal: Number(sr.line_total),
     });
-    servicesByVisit.set(s.visit_id, list);
+    servicesByVisit.set(vid, list);
   }
 
-  const priorStatsRows = db
-    .prepare(`
-      SELECT
-        patient_id,
-        MAX(CASE WHEN status != 'ملغى' AND visit_date < ? THEN visit_date END) as last_prior_date,
-        SUM(CASE WHEN status != 'ملغى' AND visit_date < ? THEN debt_amount ELSE 0 END) as prior_debt
-      FROM visits
-      GROUP BY patient_id
-    `)
-    .all(date, date) as {
+  const priorStats = await qAll<{
     patient_id: string;
+    prior_debt: number;
     last_prior_date: string | null;
-    prior_debt: number | null;
-  }[];
-  const priorMap = new Map(priorStatsRows.map((r) => [r.patient_id, r]));
+  }>(
+    db,
+    `SELECT
+      patient_id,
+      COALESCE(SUM(CASE WHEN status NOT IN ('ملغى', 'بانتظار الدفع', 'غائب') AND visit_date < ? THEN debt_amount ELSE 0 END), 0) as prior_debt,
+      MAX(CASE WHEN status != 'ملغى' AND is_manual_debt = 0 AND visit_date < ? THEN visit_date END) as last_prior_date
+     FROM visits
+     GROUP BY patient_id`,
+    [date, date]
+  );
+  const priorMap = new Map(priorStats.map((ps) => [String(ps.patient_id), ps]));
 
   return rows.map((r) => {
-    const ps = priorMap.get(r.patient_id);
-    const lastPrior = ps?.last_prior_date ?? null;
+    const pid = String(r.patient_id);
+    const prior = priorMap.get(pid);
+    const lastDate = prior?.last_prior_date ?? null;
     const withinControl =
-      lastPrior !== null &&
-      diffDaysISO(lastPrior, date) <= settings.controlWindowDays &&
-      diffDaysISO(lastPrior, date) >= 0;
+      lastDate !== null &&
+      diffDaysISO(lastDate, date) >= 0 &&
+      diffDaysISO(lastDate, date) <= settings.controlWindowDays;
 
     return {
-      id: r.id,
-      queueNumber: r.queue_number,
-      sortOrder: r.sort_order,
-      patientId: r.patient_id,
-      patientName: r.patient_name,
-      patientPhone: r.patient_phone,
-      patientAge: r.patient_age,
-      visitDate: r.visit_date,
-      visitTypeCode: r.visit_type_code,
-      visitTypeName: r.visit_type_name,
+      id: String(r.id),
+      queueNumber: Number(r.queue_number),
+      sortOrder: Number(r.sort_order),
+      patientId: pid,
+      patientName: String(r.patient_name),
+      patientPhone: String(r.patient_phone),
+      patientAge:
+        r.patient_age === null || r.patient_age === undefined
+          ? null
+          : Number(r.patient_age),
+      visitDate: String(r.visit_date),
+      visitTypeCode: String(r.visit_type_code),
+      visitTypeName: String(r.visit_type_name),
       status: r.status,
-      isUrgent: r.is_urgent === 1,
-      isControl: r.is_control === 1,
-      complaint: r.complaint,
+      isUrgent: Number(r.is_urgent) === 1,
+      isControl: Number(r.is_control) === 1,
+      complaint: String(r.complaint ?? ""),
       basePrice: Number(r.base_price),
       actesTotal: Number(r.actes_total),
       totalAmount: Number(r.total_amount),
       paidAmount: Number(r.paid_amount),
       debtAmount: Number(r.debt_amount),
-      services: servicesByVisit.get(r.id) ?? [],
-      patientPriorDebt: Math.max(0, Number(ps?.prior_debt ?? 0)),
+      services: servicesByVisit.get(String(r.id)) ?? [],
+      patientPriorDebt: Number(prior?.prior_debt ?? 0),
       patientWithinControlWindow: withinControl,
-      patientLastVisitDate: lastPrior,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
+      patientLastVisitDate: lastDate,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
     };
   });
 }
 
-export function getLiveQueueMetrics(date = getTodayServerISO()): LiveQueueMetrics {
-  const db = getDb();
-  const settings = getClinicSettings();
+export async function getLiveQueueMetrics(
+  date = getTodayServerISO()
+): Promise<LiveQueueMetrics> {
+  const db = await ensureDb();
+  const settings = await getClinicSettings();
 
-  const rows = db
-    .prepare(
-      "SELECT id, queue_number, status FROM visits WHERE visit_date = ? AND status != 'ملغى' AND is_manual_debt = 0 ORDER BY sort_order ASC, queue_number ASC"
-    )
-    .all(date) as { id: string; queue_number: number; status: QueueStatus }[];
+  const rows = await qAll<{
+    id: string;
+    queue_number: number;
+    status: QueueStatus;
+  }>(
+    db,
+    "SELECT id, queue_number, status FROM visits WHERE visit_date = ? AND status != 'ملغى' AND is_manual_debt = 0 ORDER BY sort_order ASC, queue_number ASC",
+    [date]
+  );
 
   const inExam = rows.find((r) => r.status === "داخل الفحص") ?? null;
   const waiting = rows.filter((r) => r.status === "في الانتظار");
@@ -1590,27 +1092,36 @@ export function getLiveQueueMetrics(date = getTodayServerISO()): LiveQueueMetric
   return {
     clinicStatus: settings.clinicStatus,
     todayTotalRegistered: rows.length,
-    currentExamQueueNumber: inExam ? inExam.queue_number : null,
-    currentExamVisitId: inExam ? inExam.id : null,
+    currentExamQueueNumber: inExam ? Number(inExam.queue_number) : null,
+    currentExamVisitId: inExam ? String(inExam.id) : null,
     waitingCount: waiting.length,
     completedCount: completed.length,
     estimatedWaitMinutes: waiting.length * settings.avgMinutesPerVisit,
   };
 }
 
-export function getPublicPayload(): PublicClinicPayload {
+export async function getPublicPayload(): Promise<PublicClinicPayload> {
   const today = getTodayServerISO();
+  const [clinicSettings, queueMetrics] = await Promise.all([
+    getClinicSettings(),
+    getLiveQueueMetrics(today),
+  ]);
   return {
-    clinicSettings: getClinicSettings(),
-    queueMetrics: getLiveQueueMetrics(today),
+    clinicSettings,
+    queueMetrics,
     serverDate: today,
   };
 }
 
-export function lookupQueueByPhoneOrNumber(query: string): QueueLookupItem[] {
+export async function lookupQueueByPhoneOrNumber(
+  query: string
+): Promise<QueueLookupItem[]> {
   const today = getTodayServerISO();
-  const visits = getVisitsForDate(today).filter((v) => v.status !== "ملغى");
-  const settings = getClinicSettings();
+  const [allVisits, settings] = await Promise.all([
+    getVisitsForDate(today),
+    getClinicSettings(),
+  ]);
+  const visits = allVisits.filter((v) => v.status !== "ملغى");
   const cleanQ = normalizePhoneDigits(query);
   const asNum = /^\d{1,3}$/.test(query.trim()) ? Number(query.trim()) : null;
 
@@ -1642,7 +1153,7 @@ export function lookupQueueByPhoneOrNumber(query: string): QueueLookupItem[] {
   });
 }
 
-export function addVisitInDb(
+export async function addVisitInDb(
   input: {
     patientId?: string;
     patientName: string;
@@ -1658,177 +1169,193 @@ export function addVisitInDb(
     paymentNote?: string;
   },
   actor: StaffSession
-): VisitRecord {
-  const db = getDb();
+): Promise<VisitRecord> {
   const today = getTodayServerISO();
-  assertDayOpen(today);
-
   const nowIso = new Date().toISOString();
   const isUrgent = Boolean(input.isUrgent) || input.visitTypeCode === "urgence";
-  const isControl = Boolean(input.isControl) || input.visitTypeCode === "controle";
-  const visitTypeCode = isUrgent ? "urgence" : isControl ? "controle" : "pending";
+  const isControl =
+    Boolean(input.isControl) || input.visitTypeCode === "controle";
+  const visitTypeCode = isUrgent
+    ? "urgence"
+    : isControl
+      ? "controle"
+      : "pending";
   const visitTypeName = isUrgent
     ? "حالة مستعجلة"
     : isControl
       ? "مراقبة"
       : "بانتظار تحديد الطبيب";
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
+  const visitId = await withWriteTx(async (tx) => {
+    await assertDayOpen(today, tx);
+
     let patientId = input.patientId?.trim() || "";
     if (patientId) {
-      const exists = db
-        .prepare("SELECT id FROM patients WHERE id = ?")
-        .get(patientId) as { id: string } | undefined;
+      const exists = await qGet<{ id: string }>(
+        tx,
+        "SELECT id FROM patients WHERE id = ?",
+        [patientId]
+      );
       if (!exists) patientId = "";
     }
 
     if (!patientId) {
       const normPhone = normalizePhoneDigits(input.patientPhone);
       if (normPhone.length >= 6) {
-        const allPats = db
-          .prepare("SELECT id, phone FROM patients")
-          .all() as { id: string; phone: string }[];
-        const found = allPats.find(
-          (p) => normalizePhoneDigits(p.phone) === normPhone
+        const allPats = await qAll<{ id: string; phone: string }>(
+          tx,
+          "SELECT id, phone FROM patients"
         );
-        if (found) patientId = found.id;
+        const found = allPats.find(
+          (p) => normalizePhoneDigits(String(p.phone)) === normPhone
+        );
+        if (found) patientId = String(found.id);
       }
     }
 
     if (!patientId) {
       patientId = `pat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-      db.prepare(
-        "INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?)"
-      ).run(
-        patientId,
-        input.patientName.trim(),
-        input.patientPhone.trim(),
-        input.patientAge ?? null,
-        nowIso,
-        nowIso
+      await qRun(
+        tx,
+        "INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?)",
+        [
+          patientId,
+          input.patientName.trim(),
+          input.patientPhone.trim(),
+          input.patientAge ?? null,
+          nowIso,
+          nowIso,
+        ]
       );
     } else if (input.patientName.trim()) {
-      db.prepare(
-        "UPDATE patients SET full_name = ?, phone = ?, age = COALESCE(?, age), updated_at = ? WHERE id = ?"
-      ).run(
-        input.patientName.trim(),
-        input.patientPhone.trim(),
-        input.patientAge ?? null,
-        nowIso,
-        patientId
+      await qRun(
+        tx,
+        "UPDATE patients SET full_name = ?, phone = ?, age = COALESCE(?, age), updated_at = ? WHERE id = ?",
+        [
+          input.patientName.trim(),
+          input.patientPhone.trim(),
+          input.patientAge ?? null,
+          nowIso,
+          patientId,
+        ]
       );
     }
 
-    const qRow = db
-      .prepare(
-        "SELECT COALESCE(MAX(queue_number), 0) as max_q, COALESCE(MAX(sort_order), 0) as max_s FROM visits WHERE visit_date = ?"
-      )
-      .get(today) as { max_q: number; max_s: number };
-
-    const queueNumber = Number(qRow.max_q) + 1;
-    let sortOrder = Number(qRow.max_s) + 10;
+    const qRow = await qGet<{ max_q: number; max_s: number }>(
+      tx,
+      "SELECT COALESCE(MAX(queue_number), 0) as max_q, COALESCE(MAX(sort_order), 0) as max_s FROM visits WHERE visit_date = ?",
+      [today]
+    );
+    const queueNumber = Number(qRow?.max_q ?? 0) + 1;
+    let sortOrder = Number(qRow?.max_s ?? 0) + 10;
 
     if (input.frontOfQueue) {
-      const minWaitRow = db
-        .prepare(
-          "SELECT MIN(sort_order) as min_s FROM visits WHERE visit_date = ? AND status = 'في الانتظار'"
-        )
-        .get(today) as { min_s: number | null };
+      const minWaitRow = await qGet<{ min_s: number | null }>(
+        tx,
+        "SELECT MIN(sort_order) as min_s FROM visits WHERE visit_date = ? AND status = 'في الانتظار'",
+        [today]
+      );
       sortOrder =
-        minWaitRow.min_s !== null ? Number(minWaitRow.min_s) - 10 : sortOrder;
+        minWaitRow?.min_s !== null && minWaitRow?.min_s !== undefined
+          ? Number(minWaitRow.min_s) - 10
+          : sortOrder;
     }
 
-    const visitId = `vis-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const newVisitId = `vis-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 
-    // New real-world clinic workflow: patient enters queue at 0 دج until Doctor sets visit type, actes & final price inside exam room
-    db.prepare(`
-      INSERT INTO visits (
+    await qRun(
+      tx,
+      `INSERT INTO visits (
         id, queue_number, sort_order, patient_id, visit_date,
         visit_type_code, visit_type_name, status, is_urgent, is_control,
         complaint, base_price, actes_total, total_amount, paid_amount, debt_amount,
-        is_manual_debt, recorded_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'في الانتظار', ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?, ?)
-    `).run(
-      visitId,
-      queueNumber,
-      sortOrder,
-      patientId,
-      today,
-      visitTypeCode,
-      visitTypeName,
-      isUrgent ? 1 : 0,
-      isControl ? 1 : 0,
-      (input.complaint ?? "").trim(),
-      actor.displayName,
-      nowIso,
-      nowIso
+        is_manual_debt, recorded_by, hidden_from_queue, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'في الانتظار', ?, ?, ?, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+      [
+        newVisitId,
+        queueNumber,
+        sortOrder,
+        patientId,
+        today,
+        visitTypeCode,
+        visitTypeName,
+        isUrgent ? 1 : 0,
+        isControl ? 1 : 0,
+        (input.complaint ?? "").trim(),
+        actor.displayName,
+        nowIso,
+        nowIso,
+      ]
     );
 
-    db.exec("COMMIT;");
-    return getVisitsForDate(today).find((v) => v.id === visitId)!;
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    return newVisitId;
+  });
+
+  const visits = await getVisitsForDate(today);
+  return visits.find((v) => v.id === visitId)!;
 }
 
-export function updateVisitStatusInDb(
+export async function updateVisitStatusInDb(
   visitId: string,
   status: QueueStatus
-): void {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT visit_date FROM visits WHERE id = ?")
-    .get(visitId) as { visit_date: string } | undefined;
-  if (!row) throw new Error("الزيارة غير موجودة.");
-  assertDayOpen(row.visit_date);
-
+): Promise<void> {
   const nowIso = new Date().toISOString();
-  db.exec("BEGIN IMMEDIATE;");
-  try {
+  await withWriteTx(async (tx) => {
+    const row = await qGet<{ visit_date: string }>(
+      tx,
+      "SELECT visit_date FROM visits WHERE id = ?",
+      [visitId]
+    );
+    if (!row) throw new Error("الزيارة غير موجودة.");
+    await assertDayOpen(String(row.visit_date), tx);
+
     if (status === "داخل الفحص") {
-      // Automatically mark any previously in-exam visit as completed
-      db.prepare(
-        "UPDATE visits SET status = 'تم الفحص', updated_at = ? WHERE visit_date = ? AND status = 'داخل الفحص' AND id != ?"
-      ).run(nowIso, row.visit_date, visitId);
+      await qRun(
+        tx,
+        "UPDATE visits SET status = 'تم الفحص', updated_at = ? WHERE visit_date = ? AND status = 'داخل الفحص' AND id != ?",
+        [nowIso, String(row.visit_date), visitId]
+      );
     }
-    db.prepare(
-      "UPDATE visits SET status = ?, updated_at = ? WHERE id = ?"
-    ).run(status, nowIso, visitId);
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    await qRun(tx, "UPDATE visits SET status = ?, updated_at = ? WHERE id = ?", [
+      status,
+      nowIso,
+      visitId,
+    ]);
+  });
 }
 
-export function callNextPatientInDb(input?: {
+export async function callNextPatientInDb(input?: {
   visitTypeCode?: string;
   acteIds?: string[];
   finalAmount?: number;
-}): VisitRecord | null {
-  const db = getDb();
+}): Promise<VisitRecord | null> {
   const today = getTodayServerISO();
-  assertDayOpen(today);
   const nowIso = new Date().toISOString();
+  const services = await getServicesInDb();
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
-    // 1. Finish whoever is currently inside exam room with Doctor-defined visit type, actes & final price
-    const currentRow = db
-      .prepare(
-        "SELECT id, paid_amount, debt_amount FROM visits WHERE visit_date = ? AND status = 'داخل الفحص' LIMIT 1"
-      )
-      .get(today) as
-      | { id: string; paid_amount: number; debt_amount: number }
-      | undefined;
+  const nextId = await withWriteTx(async (tx) => {
+    await assertDayOpen(today, tx);
+
+    const currentRow = await qGet<{
+      id: string;
+      paid_amount: number;
+      debt_amount: number;
+    }>(
+      tx,
+      "SELECT id, paid_amount, debt_amount FROM visits WHERE visit_date = ? AND status = 'داخل الفحص' LIMIT 1",
+      [today]
+    );
 
     if (currentRow) {
       let nextStatus: QueueStatus = "تم الفحص";
+      const curId = String(currentRow.id);
 
-      if (input && (input.visitTypeCode || input.acteIds || input.finalAmount !== undefined)) {
-        const services = getServicesInDb();
+      if (
+        input &&
+        (input.visitTypeCode ||
+          input.acteIds ||
+          input.finalAmount !== undefined)
+      ) {
         const visitService =
           services.find(
             (s) => s.code === input.visitTypeCode && s.category === "visit"
@@ -1852,293 +1379,311 @@ export function callNextPatientInDb(input?: {
 
         const basePrice = Math.max(0, rawFinal - actesSum);
         const actesTotal = rawFinal === 0 ? 0 : Math.min(actesSum, rawFinal);
-        const paidRow = db
-          .prepare(
-            "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?"
-          )
-          .get(currentRow.id) as { total: number };
-        const paidAmount = Number(paidRow.total || 0);
+
+        const paidRow = await qGet<{ total: number }>(
+          tx,
+          "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?",
+          [curId]
+        );
+        const paidAmount = Number(paidRow?.total || 0);
         const debtAmount = Math.max(0, rawFinal - paidAmount);
 
-        db.prepare("DELETE FROM visit_services WHERE visit_id = ?").run(
-          currentRow.id
-        );
-        const insertVs = db.prepare(`
-          INSERT INTO visit_services (id, visit_id, service_id, service_name, unit_price, quantity, line_total)
-          VALUES (?, ?, ?, ?, ?, 1, ?)
-        `);
+        await qRun(tx, "DELETE FROM visit_services WHERE visit_id = ?", [curId]);
         for (const acte of chosenActes) {
-          insertVs.run(
-            `vs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            currentRow.id,
-            acte.id,
-            acte.nameAr,
-            acte.price,
-            acte.price
+          await qRun(
+            tx,
+            `INSERT INTO visit_services (id, visit_id, service_id, service_name, unit_price, quantity, line_total)
+             VALUES (?, ?, ?, ?, ?, 1, ?)`,
+            [
+              `vs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              curId,
+              acte.id,
+              acte.nameAr,
+              acte.price,
+              acte.price,
+            ]
           );
         }
 
         nextStatus = debtAmount > 0 ? "بانتظار الدفع" : "تم الفحص";
 
-        db.prepare(`
-          UPDATE visits
-          SET
-            visit_type_code = ?,
-            visit_type_name = ?,
-            is_urgent = ?,
-            is_control = ?,
-            base_price = ?,
-            actes_total = ?,
-            total_amount = ?,
-            paid_amount = ?,
-            debt_amount = ?,
-            status = ?,
-            updated_at = ?
-          WHERE id = ?
-        `).run(
-          visitService?.code ?? "consultation",
-          visitService?.nameAr ?? "فحص عادي",
-          visitService?.code === "urgence" ? 1 : 0,
-          visitService?.code === "controle" ? 1 : 0,
-          basePrice,
-          actesTotal,
-          rawFinal,
-          paidAmount,
-          debtAmount,
-          nextStatus,
-          nowIso,
-          currentRow.id
+        await qRun(
+          tx,
+          `UPDATE visits
+           SET
+             visit_type_code = ?,
+             visit_type_name = ?,
+             is_urgent = ?,
+             is_control = ?,
+             base_price = ?,
+             actes_total = ?,
+             total_amount = ?,
+             paid_amount = ?,
+             debt_amount = ?,
+             status = ?,
+             updated_at = ?
+           WHERE id = ?`,
+          [
+            visitService?.code ?? "consultation",
+            visitService?.nameAr ?? "فحص عادي",
+            visitService?.code === "urgence" ? 1 : 0,
+            visitService?.code === "controle" ? 1 : 0,
+            basePrice,
+            actesTotal,
+            rawFinal,
+            paidAmount,
+            debtAmount,
+            nextStatus,
+            nowIso,
+            curId,
+          ]
         );
       } else {
-        nextStatus = currentRow.debt_amount > 0 ? "بانتظار الدفع" : "تم الفحص";
-        db.prepare(
-          "UPDATE visits SET status = ?, updated_at = ? WHERE id = ?"
-        ).run(nextStatus, nowIso, currentRow.id);
+        nextStatus =
+          Number(currentRow.debt_amount || 0) > 0 ? "بانتظار الدفع" : "تم الفحص";
+        await qRun(
+          tx,
+          "UPDATE visits SET status = ?, updated_at = ? WHERE id = ?",
+          [nextStatus, nowIso, curId]
+        );
       }
     }
 
-    // 2. Pick top waiting patient by sort_order
-    const nextRow = db
-      .prepare(
-        "SELECT id FROM visits WHERE visit_date = ? AND status = 'في الانتظار' ORDER BY sort_order ASC, queue_number ASC LIMIT 1"
-      )
-      .get(today) as { id: string } | undefined;
+    const nextRow = await qGet<{ id: string }>(
+      tx,
+      "SELECT id FROM visits WHERE visit_date = ? AND status = 'في الانتظار' ORDER BY sort_order ASC, queue_number ASC LIMIT 1",
+      [today]
+    );
 
     if (nextRow) {
-      db.prepare(
-        "UPDATE visits SET status = 'داخل الفحص', updated_at = ? WHERE id = ?"
-      ).run(nowIso, nextRow.id);
+      await qRun(
+        tx,
+        "UPDATE visits SET status = 'داخل الفحص', updated_at = ? WHERE id = ?",
+        [nowIso, String(nextRow.id)]
+      );
+      return String(nextRow.id);
     }
 
-    db.exec("COMMIT;");
-    if (!nextRow) return null;
-    return getVisitsForDate(today).find((v) => v.id === nextRow.id) ?? null;
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    return null;
+  });
+
+  if (!nextId) return null;
+  const visits = await getVisitsForDate(today);
+  return visits.find((v) => v.id === nextId) ?? null;
 }
 
-export function confirmCheckoutPaymentInDb(
+export async function confirmCheckoutPaymentInDb(
   input: {
     visitId: string;
     paidNow: number;
     note?: string;
   },
   actor: StaffSession
-): void {
-  const db = getDb();
+): Promise<void> {
   const today = getTodayServerISO();
-  assertDayOpen(today);
-
-  const row = db
-    .prepare(
-      "SELECT id, patient_id, total_amount, paid_amount, debt_amount FROM visits WHERE id = ?"
-    )
-    .get(input.visitId) as
-    | {
-        id: string;
-        patient_id: string;
-        total_amount: number;
-        paid_amount: number;
-        debt_amount: number;
-      }
-    | undefined;
-  if (!row) throw new Error("الزيارة غير موجودة.");
-
-  const remaining = Math.max(0, Number(row.debt_amount || 0));
-  const paidNow = Math.max(
-    0,
-    Math.min(remaining, Math.round(Number(input.paidNow) || 0))
-  );
   const nowIso = new Date().toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
+  await withWriteTx(async (tx) => {
+    await assertDayOpen(today, tx);
+
+    const row = await qGet<{
+      id: string;
+      patient_id: string;
+      total_amount: number;
+      paid_amount: number;
+      debt_amount: number;
+    }>(
+      tx,
+      "SELECT id, patient_id, total_amount, paid_amount, debt_amount FROM visits WHERE id = ?",
+      [input.visitId]
+    );
+    if (!row) throw new Error("الزيارة غير موجودة.");
+
+    const remaining = Math.max(0, Number(row.debt_amount || 0));
+    const paidNow = Math.max(
+      0,
+      Math.min(remaining, Math.round(Number(input.paidNow) || 0))
+    );
+
     if (paidNow > 0) {
-      db.prepare(`
-        INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
-        VALUES (?, ?, ?, ?, ?, 'visit_payment', ?, ?, ?)
-      `).run(
-        `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        row.id,
-        row.patient_id,
-        paidNow,
-        today,
-        (input.note ?? "").trim() ||
-          (paidNow < remaining
-            ? "دفع جزئي عند الخروج (الباقي دين)"
-            : "دفع كامل عند الخروج"),
-        actor.displayName,
-        nowIso
+      await qRun(
+        tx,
+        `INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, 'visit_payment', ?, ?, ?)`,
+        [
+          `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          String(row.id),
+          String(row.patient_id),
+          paidNow,
+          today,
+          (input.note ?? "").trim() ||
+            (paidNow < remaining
+              ? "دفع جزئي عند الخروج (الباقي دين)"
+              : "دفع كامل عند الخروج"),
+          actor.displayName,
+          nowIso,
+        ]
       );
     }
 
-    const totalPaidRow = db
-      .prepare(
-        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?"
-      )
-      .get(row.id) as { total: number };
-    const newPaid = Number(totalPaidRow.total || 0);
+    const totalPaidRow = await qGet<{ total: number }>(
+      tx,
+      "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?",
+      [String(row.id)]
+    );
+    const newPaid = Number(totalPaidRow?.total || 0);
     const newDebt = Math.max(0, Number(row.total_amount || 0) - newPaid);
 
-    db.prepare(`
-      UPDATE visits
-      SET paid_amount = ?, debt_amount = ?, status = 'تم الفحص', updated_at = ?
-      WHERE id = ?
-    `).run(newPaid, newDebt, nowIso, row.id);
-
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    await qRun(
+      tx,
+      `UPDATE visits
+       SET paid_amount = ?, debt_amount = ?, status = 'تم الفحص', updated_at = ?
+       WHERE id = ?`,
+      [newPaid, newDebt, nowIso, String(row.id)]
+    );
+  });
 }
 
-export function reorderVisitInDb(
+export async function reorderVisitInDb(
   visitId: string,
   direction: "up" | "down" | "front"
-): void {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id, visit_date, sort_order, status FROM visits WHERE id = ?")
-    .get(visitId) as
-    | { id: string; visit_date: string; sort_order: number; status: QueueStatus }
-    | undefined;
-  if (!row) throw new Error("الزيارة غير موجودة.");
-  assertDayOpen(row.visit_date);
-  if (row.status !== "في الانتظار") return;
+): Promise<void> {
+  await withWriteTx(async (tx) => {
+    const row = await qGet<{
+      id: string;
+      visit_date: string;
+      sort_order: number;
+      status: QueueStatus;
+    }>(
+      tx,
+      "SELECT id, visit_date, sort_order, status FROM visits WHERE id = ?",
+      [visitId]
+    );
+    if (!row) return;
+    await assertDayOpen(String(row.visit_date), tx);
 
-  const waiting = db
-    .prepare(
-      "SELECT id, sort_order FROM visits WHERE visit_date = ? AND status = 'في الانتظار' ORDER BY sort_order ASC, queue_number ASC"
-    )
-    .all(row.visit_date) as { id: string; sort_order: number }[];
+    const waiting = await qAll<{ id: string; sort_order: number }>(
+      tx,
+      "SELECT id, sort_order FROM visits WHERE visit_date = ? AND status = 'في الانتظار' ORDER BY sort_order ASC, queue_number ASC",
+      [String(row.visit_date)]
+    );
+    const idx = waiting.findIndex((w) => String(w.id) === visitId);
+    if (idx === -1) return;
 
-  const idx = waiting.findIndex((w) => w.id === visitId);
-  if (idx === -1) return;
+    const nowIso = new Date().toISOString();
+    if (direction === "front") {
+      const minOrder = Number(waiting[0].sort_order);
+      await qRun(
+        tx,
+        "UPDATE visits SET sort_order = ?, updated_at = ? WHERE id = ?",
+        [minOrder - 10, nowIso, visitId]
+      );
+      return;
+    }
 
-  const reordered = [...waiting];
-  if (direction === "front" && idx > 0) {
-    const [item] = reordered.splice(idx, 1);
-    reordered.unshift(item);
-  } else if (direction === "up" && idx > 0) {
-    [reordered[idx - 1], reordered[idx]] = [reordered[idx], reordered[idx - 1]];
-  } else if (direction === "down" && idx < reordered.length - 1) {
-    [reordered[idx], reordered[idx + 1]] = [reordered[idx + 1], reordered[idx]];
-  }
+    const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= waiting.length) return;
+    const target = waiting[swapIdx];
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
-    const upd = db.prepare("UPDATE visits SET sort_order = ? WHERE id = ?");
-    reordered.forEach((item, i) => {
-      upd.run((i + 1) * 10, item.id);
-    });
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    await qRun(
+      tx,
+      "UPDATE visits SET sort_order = ?, updated_at = ? WHERE id = ?",
+      [Number(target.sort_order), nowIso, visitId]
+    );
+    await qRun(
+      tx,
+      "UPDATE visits SET sort_order = ?, updated_at = ? WHERE id = ?",
+      [Number(row.sort_order), nowIso, String(target.id)]
+    );
+  });
 }
 
-export function updateVisitServicesInDb(
+export async function updateVisitServicesInDb(
   visitId: string,
   visitTypeCode: string,
   acteIds: string[]
-): void {
-  const db = getDb();
-  const visitRow = db
-    .prepare("SELECT visit_date FROM visits WHERE id = ?")
-    .get(visitId) as { visit_date: string } | undefined;
-  if (!visitRow) throw new Error("الزيارة غير موجودة.");
-  assertDayOpen(visitRow.visit_date);
-
-  const services = getServicesInDb();
-  const vService =
+): Promise<void> {
+  const services = await getServicesInDb();
+  const visitService =
     services.find((s) => s.code === visitTypeCode && s.category === "visit") ??
-    services.find((s) => s.code === "consultation")!;
+    services[0];
   const chosenActes = services.filter(
     (s) => s.category === "acte" && acteIds.includes(s.id)
   );
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
-    db.prepare(
-      "UPDATE visits SET visit_type_code = ?, visit_type_name = ?, is_urgent = ?, is_control = ?, base_price = ? WHERE id = ?"
-    ).run(
-      vService.code,
-      vService.nameAr,
-      vService.code === "urgence" ? 1 : 0,
-      vService.code === "controle" ? 1 : 0,
-      vService.price,
-      visitId
+  await withWriteTx(async (tx) => {
+    const vRow = await qGet<{ visit_date: string }>(
+      tx,
+      "SELECT visit_date FROM visits WHERE id = ?",
+      [visitId]
     );
-    db.prepare("DELETE FROM visit_services WHERE visit_id = ?").run(visitId);
-    const ins = db.prepare(
-      "INSERT INTO visit_services (id, visit_id, service_id, service_name, unit_price, quantity, line_total) VALUES (?, ?, ?, ?, ?, 1, ?)"
-    );
-    for (const a of chosenActes) {
-      ins.run(
-        `vs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    if (!vRow) throw new Error("الزيارة غير موجودة.");
+    await assertDayOpen(String(vRow.visit_date), tx);
+
+    await qRun(
+      tx,
+      `UPDATE visits
+       SET visit_type_code = ?, visit_type_name = ?, base_price = ?, is_urgent = ?, is_control = ?
+       WHERE id = ?`,
+      [
+        visitService.code,
+        visitService.nameAr,
+        visitService.price,
+        visitService.code === "urgence" ? 1 : 0,
+        visitService.code === "controle" ? 1 : 0,
         visitId,
-        a.id,
-        a.nameAr,
-        a.price,
-        a.price
+      ]
+    );
+    await qRun(tx, "DELETE FROM visit_services WHERE visit_id = ?", [visitId]);
+    for (const acte of chosenActes) {
+      await qRun(
+        tx,
+        `INSERT INTO visit_services (id, visit_id, service_id, service_name, unit_price, quantity, line_total)
+         VALUES (?, ?, ?, ?, ?, 1, ?)`,
+        [
+          `vs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          visitId,
+          acte.id,
+          acte.nameAr,
+          acte.price,
+          acte.price,
+        ]
       );
     }
-    recalcVisitFinancials(db, visitId);
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    await recalcVisitFinancials(tx, visitId);
+  });
 }
 
-export function deleteVisitInDb(visitId: string): void {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT visit_date, is_manual_debt FROM visits WHERE id = ?")
-    .get(visitId) as { visit_date: string; is_manual_debt: number } | undefined;
+export async function deleteVisitInDb(visitId: string): Promise<void> {
+  const db = await ensureDb();
+  const row = await qGet<{ visit_date: string; is_manual_debt: number }>(
+    db,
+    "SELECT visit_date, is_manual_debt FROM visits WHERE id = ?",
+    [visitId]
+  );
   if (!row) return;
-  if (row.is_manual_debt === 1) {
+  if (Number(row.is_manual_debt) === 1) {
     throw new Error(
       "لا يمكن حذف الدين نهائياً؛ يتم إقفال الدين فقط عبر تسجيل تسديده."
     );
   }
-  assertDayOpen(row.visit_date);
-  db.prepare("DELETE FROM visits WHERE id = ?").run(visitId);
+  await assertDayOpen(String(row.visit_date), db);
+  await qRun(db, "DELETE FROM visits WHERE id = ?", [visitId]);
 }
 
-export function archiveVisitFromQueueInDb(visitId: string): void {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id, status, is_manual_debt FROM visits WHERE id = ?")
-    .get(visitId) as
-    | { id: string; status: QueueStatus; is_manual_debt: number }
-    | undefined;
+export async function archiveVisitFromQueueInDb(visitId: string): Promise<void> {
+  const db = await ensureDb();
+  const row = await qGet<{
+    id: string;
+    status: QueueStatus;
+    is_manual_debt: number;
+  }>(
+    db,
+    "SELECT id, status, is_manual_debt FROM visits WHERE id = ?",
+    [visitId]
+  );
   if (!row) throw new Error("الزيارة غير موجودة.");
-  if (row.is_manual_debt === 1) {
+  if (Number(row.is_manual_debt) === 1) {
     throw new Error("لا يمكن أرشفة سجل دين من الطابور.");
   }
   if (row.status === "داخل الفحص" || row.status === "بانتظار الدفع") {
@@ -2146,34 +1691,34 @@ export function archiveVisitFromQueueInDb(visitId: string): void {
       "لا يمكن إزالة مريض ما زال «داخل الفحص» أو «بانتظار الدفع». أنهِ الفحص والتحصيل أولاً."
     );
   }
-  // Safe soft archive: NEVER deletes payments or financial records!
-  db.prepare(
-    "UPDATE visits SET hidden_from_queue = 1, updated_at = ? WHERE id = ?"
-  ).run(new Date().toISOString(), visitId);
+  await qRun(
+    db,
+    "UPDATE visits SET hidden_from_queue = 1, updated_at = ? WHERE id = ?",
+    [new Date().toISOString(), visitId]
+  );
 }
 
-export function clearFinishedFromQueueInDb(
+export async function clearFinishedFromQueueInDb(
   date = getTodayServerISO()
-): { archivedCount: number } {
-  const db = getDb();
-  const nowIso = new Date().toISOString();
-  const res = db
-    .prepare(`
-      UPDATE visits
-      SET hidden_from_queue = 1, updated_at = ?
-      WHERE visit_date = ?
-        AND is_manual_debt = 0
-        AND hidden_from_queue = 0
-        AND status IN ('تم الفحص', 'غائب', 'ملغى')
-    `)
-    .run(nowIso, date);
-  return { archivedCount: Number(res.changes || 0) };
+): Promise<{ archivedCount: number }> {
+  const db = await ensureDb();
+  const res = await qRun(
+    db,
+    `UPDATE visits
+     SET hidden_from_queue = 1, updated_at = ?
+     WHERE visit_date = ?
+       AND is_manual_debt = 0
+       AND hidden_from_queue = 0
+       AND status IN ('تم الفحص', 'غائب', 'ملغى')`,
+    [new Date().toISOString(), date]
+  );
+  return { archivedCount: res.rowsAffected };
 }
 
 // =========================================================================
 // Payments & Debts (Crédit / Reste à payer)
 // =========================================================================
-export function recordPaymentInDb(
+export async function recordPaymentInDb(
   input: {
     visitId: string;
     amount: number;
@@ -2181,62 +1726,57 @@ export function recordPaymentInDb(
     forceType?: "visit_payment" | "debt_repayment";
   },
   actor: StaffSession
-): void {
-  const db = getDb();
+): Promise<void> {
   const today = getTodayServerISO();
-  assertDayOpen(today);
-
-  const visitRow = db
-    .prepare(
-      "SELECT id, patient_id, visit_date, total_amount, paid_amount, debt_amount FROM visits WHERE id = ?"
-    )
-    .get(input.visitId) as
-    | {
-        id: string;
-        patient_id: string;
-        visit_date: string;
-        total_amount: number;
-        paid_amount: number;
-        debt_amount: number;
-      }
-    | undefined;
-  if (!visitRow) throw new Error("الزيارة غير موجودة.");
-
   const amt = Math.round(Number(input.amount) || 0);
   if (amt <= 0) throw new Error("يجب أن يكون المبلغ أكبر من 0 دج.");
-  const clampedAmt = Math.min(amt, Math.max(0, Number(visitRow.debt_amount)));
-  if (clampedAmt <= 0) throw new Error("لا يوجد دين متبقٍ لهذه الزيارة.");
 
-  const paymentType: "visit_payment" | "debt_repayment" =
-    input.forceType ??
-    (visitRow.visit_date < today ? "debt_repayment" : "visit_payment");
+  await withWriteTx(async (tx) => {
+    await assertDayOpen(today, tx);
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
-    db.prepare(`
-      INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      visitRow.id,
-      visitRow.patient_id,
-      clampedAmt,
-      today,
-      paymentType,
-      (input.note ?? "").trim() ||
-        (paymentType === "debt_repayment" ? "تسديد دين قديم" : "دفع زيارة"),
-      actor.displayName,
-      new Date().toISOString()
+    const visitRow = await qGet<{
+      id: string;
+      patient_id: string;
+      visit_date: string;
+      total_amount: number;
+      paid_amount: number;
+      debt_amount: number;
+    }>(
+      tx,
+      "SELECT id, patient_id, visit_date, total_amount, paid_amount, debt_amount FROM visits WHERE id = ?",
+      [input.visitId]
     );
-    recalcVisitFinancials(db, visitRow.id);
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    if (!visitRow) throw new Error("الزيارة غير موجودة.");
+
+    const clampedAmt = Math.min(amt, Math.max(0, Number(visitRow.debt_amount)));
+    if (clampedAmt <= 0) throw new Error("لا يوجد دين متبقٍ لهذه الزيارة.");
+
+    const paymentType: "visit_payment" | "debt_repayment" =
+      input.forceType ??
+      (String(visitRow.visit_date) < today ? "debt_repayment" : "visit_payment");
+
+    await qRun(
+      tx,
+      `INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        String(visitRow.id),
+        String(visitRow.patient_id),
+        clampedAmt,
+        today,
+        paymentType,
+        (input.note ?? "").trim() ||
+          (paymentType === "debt_repayment" ? "تسديد دين قديم" : "دفع زيارة"),
+        actor.displayName,
+        new Date().toISOString(),
+      ]
+    );
+    await recalcVisitFinancials(tx, String(visitRow.id));
+  });
 }
 
-export function addDebtInDb(
+export async function addDebtInDb(
   input: {
     patientId?: string;
     patientName: string;
@@ -2247,8 +1787,7 @@ export function addDebtInDb(
     paidImmediately?: boolean;
   },
   actor: StaffSession
-): DebtItem {
-  const db = getDb();
+): Promise<DebtItem> {
   const today = getTodayServerISO();
   const amount = Math.round(Number(input.amount) || 0);
   if (amount <= 0) throw new Error("يجب أن يكون مبلغ الدين أكبر من 0 دج.");
@@ -2260,10 +1799,6 @@ export function addDebtInDb(
   }
 
   const paidImmediately = Boolean(input.paidImmediately);
-  if (paidImmediately) {
-    assertDayOpen(today);
-  }
-
   const dueDate =
     input.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)
       ? input.dueDate
@@ -2271,125 +1806,137 @@ export function addDebtInDb(
   const reasonNote = (input.note ?? "").trim() || "دين مسجل يدوياً";
   const nowIso = new Date().toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
+  const visitId = await withWriteTx(async (tx) => {
+    if (paidImmediately) {
+      await assertDayOpen(today, tx);
+    }
+
     let patientId = input.patientId?.trim() || "";
     if (patientId) {
-      const exists = db
-        .prepare("SELECT id FROM patients WHERE id = ?")
-        .get(patientId) as { id: string } | undefined;
+      const exists = await qGet<{ id: string }>(
+        tx,
+        "SELECT id FROM patients WHERE id = ?",
+        [patientId]
+      );
       if (!exists) patientId = "";
     }
 
     if (!patientId) {
       const normPhone = normalizePhoneDigits(patientPhone);
       if (normPhone.length >= 6) {
-        const allPats = db
-          .prepare("SELECT id, phone FROM patients")
-          .all() as { id: string; phone: string }[];
-        const found = allPats.find(
-          (p) => normalizePhoneDigits(p.phone) === normPhone
+        const allPats = await qAll<{ id: string; phone: string }>(
+          tx,
+          "SELECT id, phone FROM patients"
         );
-        if (found) patientId = found.id;
+        const found = allPats.find(
+          (p) => normalizePhoneDigits(String(p.phone)) === normPhone
+        );
+        if (found) patientId = String(found.id);
       }
     }
 
     if (!patientId) {
       patientId = `pat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-      db.prepare(
-        "INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at) VALUES (?, ?, ?, NULL, '', ?, ?)"
-      ).run(patientId, patientName, patientPhone, nowIso, nowIso);
+      await qRun(
+        tx,
+        "INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at) VALUES (?, ?, ?, NULL, '', ?, ?)",
+        [patientId, patientName, patientPhone, nowIso, nowIso]
+      );
     } else {
-      db.prepare(
-        "UPDATE patients SET full_name = ?, phone = ?, updated_at = ? WHERE id = ?"
-      ).run(patientName, patientPhone, nowIso, patientId);
-    }
-
-    const visitId = `debt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const paidAmount = paidImmediately ? amount : 0;
-    const debtAmount = paidImmediately ? 0 : amount;
-
-    db.prepare(`
-      INSERT INTO visits (
-        id, queue_number, sort_order, patient_id, visit_date,
-        visit_type_code, visit_type_name, status, is_urgent, is_control,
-        complaint, base_price, actes_total, total_amount, paid_amount, debt_amount,
-        is_manual_debt, recorded_by, created_at, updated_at
-      ) VALUES (?, 0, 99999, ?, ?, 'manual_debt', 'دين مسجل', 'دين مسجل', 0, 0, ?, ?, 0, ?, ?, ?, 1, ?, ?, ?)
-    `).run(
-      visitId,
-      patientId,
-      dueDate,
-      reasonNote,
-      amount,
-      amount,
-      paidAmount,
-      debtAmount,
-      actor.displayName,
-      nowIso,
-      nowIso
-    );
-
-    if (paidImmediately) {
-      db.prepare(`
-        INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
-        VALUES (?, ?, ?, ?, ?, 'debt_repayment', ?, ?, ?)
-      `).run(
-        `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        visitId,
-        patientId,
-        amount,
-        today,
-        `تم الدفع مباشرة — ${reasonNote}`,
-        actor.displayName,
-        nowIso
+      await qRun(
+        tx,
+        "UPDATE patients SET full_name = ?, phone = ?, updated_at = ? WHERE id = ?",
+        [patientName, patientPhone, nowIso, patientId]
       );
     }
 
-    db.exec("COMMIT;");
-    const all = paidImmediately ? getSettledDebtsInDb() : getPatientDebtsInDb().flatMap((g) => g.unpaidVisits);
-    return all.find((x) => x.visitId === visitId)!;
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    const newVisitId = `debt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const paidAmount = paidImmediately ? amount : 0;
+    const debtAmount = paidImmediately ? 0 : amount;
+
+    await qRun(
+      tx,
+      `INSERT INTO visits (
+        id, queue_number, sort_order, patient_id, visit_date,
+        visit_type_code, visit_type_name, status, is_urgent, is_control,
+        complaint, base_price, actes_total, total_amount, paid_amount, debt_amount,
+        is_manual_debt, recorded_by, hidden_from_queue, created_at, updated_at
+      ) VALUES (?, 0, 99999, ?, ?, 'manual_debt', 'دين مسجل', 'دين مسجل', 0, 0, ?, ?, 0, ?, ?, ?, 1, ?, 0, ?, ?)`,
+      [
+        newVisitId,
+        patientId,
+        dueDate,
+        reasonNote,
+        amount,
+        amount,
+        paidAmount,
+        debtAmount,
+        actor.displayName,
+        nowIso,
+        nowIso,
+      ]
+    );
+
+    if (paidImmediately) {
+      await qRun(
+        tx,
+        `INSERT INTO payments (id, visit_id, patient_id, amount, payment_date, payment_type, note, recorded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, 'debt_repayment', ?, ?, ?)`,
+        [
+          `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          newVisitId,
+          patientId,
+          amount,
+          today,
+          `تم الدفع مباشرة — ${reasonNote}`,
+          actor.displayName,
+          nowIso,
+        ]
+      );
+    }
+
+    return newVisitId;
+  });
+
+  const all = paidImmediately
+    ? await getSettledDebtsInDb()
+    : (await getPatientDebtsInDb()).flatMap((g) => g.unpaidVisits);
+  return all.find((x) => x.visitId === visitId)!;
 }
 
-export function updateDebtMetaInDb(input: {
+export async function updateDebtMetaInDb(input: {
   visitId: string;
   patientPhone: string;
   note: string;
-}): void {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT id, patient_id FROM visits WHERE id = ?")
-    .get(input.visitId) as { id: string; patient_id: string } | undefined;
-  if (!row) throw new Error("سجل الدين غير موجود.");
-  const nowIso = new Date().toISOString();
+}): Promise<void> {
   const cleanPhone = input.patientPhone.trim();
   const cleanNote = input.note.trim();
+  const nowIso = new Date().toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
-    db.prepare("UPDATE visits SET complaint = ?, updated_at = ? WHERE id = ?").run(
-      cleanNote,
-      nowIso,
-      row.id
+  await withWriteTx(async (tx) => {
+    const row = await qGet<{ id: string; patient_id: string }>(
+      tx,
+      "SELECT id, patient_id FROM visits WHERE id = ?",
+      [input.visitId]
+    );
+    if (!row) throw new Error("سجل الدين غير موجود.");
+    await qRun(
+      tx,
+      "UPDATE visits SET complaint = ?, updated_at = ? WHERE id = ?",
+      [cleanNote, nowIso, String(row.id)]
     );
     if (cleanPhone) {
-      db.prepare(
-        "UPDATE patients SET phone = ?, updated_at = ? WHERE id = ?"
-      ).run(cleanPhone, nowIso, row.patient_id);
+      await qRun(
+        tx,
+        "UPDATE patients SET phone = ?, updated_at = ? WHERE id = ?",
+        [cleanPhone, nowIso, String(row.patient_id)]
+      );
     }
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+  });
 }
 
-function loadDebtItemsByCondition(settled: boolean): DebtItem[] {
-  const db = getDb();
+async function loadDebtItemsByCondition(settled: boolean): Promise<DebtItem[]> {
+  const db = await ensureDb();
   const sql = settled
     ? `
       SELECT
@@ -2439,89 +1986,93 @@ function loadDebtItemsByCondition(settled: boolean): DebtItem[] {
       ORDER BY v.visit_date DESC, v.created_at DESC
     `;
 
-  const rows = db.prepare(sql).all() as {
-    visit_id: string;
-    patient_id: string;
-    patient_name: string;
-    patient_phone: string;
-    visit_date: string;
-    visit_type_name: string;
-    complaint: string;
-    is_manual_debt: number;
-    recorded_by: string;
-    total_amount: number;
-    paid_amount: number;
-    debt_amount: number;
-  }[];
+  const [rows, vsRows, payRows] = await Promise.all([
+    qAll<{
+      visit_id: string;
+      patient_id: string;
+      patient_name: string;
+      patient_phone: string;
+      visit_date: string;
+      visit_type_name: string;
+      complaint: string;
+      is_manual_debt: number;
+      recorded_by: string;
+      total_amount: number;
+      paid_amount: number;
+      debt_amount: number;
+    }>(db, sql),
+    qAll<{ visit_id: string; service_name: string }>(
+      db,
+      "SELECT visit_id, service_name FROM visit_services"
+    ),
+    qAll<{
+      id: string;
+      visit_id: string;
+      patient_id: string;
+      patient_name: string;
+      amount: number;
+      payment_date: string;
+      payment_type: "visit_payment" | "debt_repayment";
+      note: string;
+      recorded_by: string;
+      created_at: string;
+    }>(
+      db,
+      `SELECT pay.*, p.full_name as patient_name
+       FROM payments pay
+       JOIN patients p ON p.id = pay.patient_id
+       ORDER BY pay.payment_date DESC, pay.created_at DESC`
+    ),
+  ]);
 
-  const vsRows = db
-    .prepare("SELECT visit_id, service_name FROM visit_services")
-    .all() as { visit_id: string; service_name: string }[];
   const vsMap = new Map<string, string[]>();
   for (const r of vsRows) {
-    const arr = vsMap.get(r.visit_id) ?? [];
-    arr.push(r.service_name);
-    vsMap.set(r.visit_id, arr);
+    const vid = String(r.visit_id);
+    const arr = vsMap.get(vid) ?? [];
+    arr.push(String(r.service_name));
+    vsMap.set(vid, arr);
   }
-
-  const payRows = db
-    .prepare(`
-      SELECT pay.*, p.full_name as patient_name
-      FROM payments pay
-      JOIN patients p ON p.id = pay.patient_id
-      ORDER BY pay.payment_date DESC, pay.created_at DESC
-    `)
-    .all() as {
-    id: string;
-    visit_id: string;
-    patient_id: string;
-    patient_name: string;
-    amount: number;
-    payment_date: string;
-    payment_type: "visit_payment" | "debt_repayment";
-    note: string;
-    recorded_by: string;
-    created_at: string;
-  }[];
 
   const payMap = new Map<string, PaymentRecord[]>();
   for (const p of payRows) {
-    const arr = payMap.get(p.visit_id) ?? [];
+    const vid = String(p.visit_id);
+    const arr = payMap.get(vid) ?? [];
     arr.push({
-      id: p.id,
-      visitId: p.visit_id,
-      patientId: p.patient_id,
-      patientName: p.patient_name,
+      id: String(p.id),
+      visitId: vid,
+      patientId: String(p.patient_id),
+      patientName: String(p.patient_name),
       amount: Number(p.amount),
-      paymentDate: p.payment_date,
+      paymentDate: String(p.payment_date),
       paymentType: p.payment_type,
-      note: p.note,
-      recordedBy: p.recorded_by,
-      createdAt: p.created_at,
+      note: String(p.note ?? ""),
+      recordedBy: String(p.recorded_by ?? ""),
+      createdAt: String(p.created_at),
     });
-    payMap.set(p.visit_id, arr);
+    payMap.set(vid, arr);
   }
 
   return rows.map((r) => {
-    const extras = vsMap.get(r.visit_id) ?? [];
-    const payments = payMap.get(r.visit_id) ?? [];
+    const vid = String(r.visit_id);
+    const extras = vsMap.get(vid) ?? [];
+    const payments = payMap.get(vid) ?? [];
     const fallbackRecorder =
-      r.recorded_by?.trim() ||
+      String(r.recorded_by ?? "").trim() ||
       payments[payments.length - 1]?.recordedBy ||
       "أمينة بن علي (السكرتيرة)";
     const isManual = Number(r.is_manual_debt) === 1;
     const summary = isManual
-      ? r.complaint?.trim() || "دين مسجل يدوياً"
-      : [r.visit_type_name, ...extras].join(" + ");
+      ? String(r.complaint ?? "").trim() || "دين مسجل يدوياً"
+      : [String(r.visit_type_name), ...extras].join(" + ");
 
     return {
-      visitId: r.visit_id,
-      patientId: r.patient_id,
-      patientName: r.patient_name,
-      patientPhone: r.patient_phone,
-      visitDate: r.visit_date,
-      visitTypeName: r.visit_type_name,
-      complaint: r.complaint || "",
+      visitId: vid,
+      patientId: String(r.patient_id),
+      patientName: String(r.patient_name),
+      patientPhone: String(r.patient_phone),
+      visitDate: String(r.visit_date),
+      visitTypeName: String(r.visit_type_name),
+      complaint: String(r.complaint ?? ""),
       isManualDebt: isManual,
       isSettled: settled,
       recordedBy: fallbackRecorder,
@@ -2534,8 +2085,8 @@ function loadDebtItemsByCondition(settled: boolean): DebtItem[] {
   });
 }
 
-export function getPatientDebtsInDb(): PatientDebtGroup[] {
-  const items = loadDebtItemsByCondition(false);
+export async function getPatientDebtsInDb(): Promise<PatientDebtGroup[]> {
+  const items = await loadDebtItemsByCondition(false);
   const groupMap = new Map<string, PatientDebtGroup>();
   for (const item of items) {
     const existing = groupMap.get(item.patientId);
@@ -2558,22 +2109,21 @@ export function getPatientDebtsInDb(): PatientDebtGroup[] {
   );
 }
 
-export function getSettledDebtsInDb(): DebtItem[] {
+export async function getSettledDebtsInDb(): Promise<DebtItem[]> {
   return loadDebtItemsByCondition(true);
 }
 
 // =========================================================================
 // Daily Cash Register Closing (Clôture de caisse)
 // =========================================================================
-export function getDailyClosingSummary(
+export async function getDailyClosingSummary(
   date = getTodayServerISO()
-): DailyClosingSummary {
-  const db = getDb();
+): Promise<DailyClosingSummary> {
+  const db = await ensureDb();
 
-  const closingRow = db
-    .prepare("SELECT * FROM daily_closings WHERE closing_date = ?")
-    .get(date) as
-    | {
+  const [closingRow, completedStats, waitingRow, oldDebtPaidRow, paymentsRows] =
+    await Promise.all([
+      qGet<{
         id: string;
         closing_date: string;
         completed_visits_count: number;
@@ -2586,75 +2136,69 @@ export function getDailyClosingSummary(
         note: string;
         closed_by: string;
         closed_at: string;
-      }
-    | undefined;
+      }>(db, "SELECT * FROM daily_closings WHERE closing_date = ?", [date]),
+      qGet<{ cnt: number; total_billed: number; new_debts: number }>(
+        db,
+        `SELECT
+          COUNT(*) as cnt,
+          COALESCE(SUM(total_amount), 0) as total_billed,
+          COALESCE(SUM(debt_amount), 0) as new_debts
+         FROM visits
+         WHERE visit_date = ? AND status = 'تم الفحص'`,
+        [date]
+      ),
+      qGet<{ cnt: number }>(
+        db,
+        "SELECT COUNT(*) as cnt FROM visits WHERE visit_date = ? AND status IN ('في الانتظار', 'داخل الفحص')",
+        [date]
+      ),
+      qGet<{ total: number }>(
+        db,
+        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE payment_date = ? AND payment_type = 'debt_repayment'",
+        [date]
+      ),
+      qAll<{
+        id: string;
+        visit_id: string;
+        patient_id: string;
+        patient_name: string;
+        amount: number;
+        payment_date: string;
+        payment_type: "visit_payment" | "debt_repayment";
+        note: string;
+        recorded_by: string;
+        created_at: string;
+      }>(
+        db,
+        `SELECT pay.*, p.full_name as patient_name
+         FROM payments pay
+         JOIN patients p ON p.id = pay.patient_id
+         WHERE pay.payment_date = ?
+         ORDER BY pay.created_at DESC`,
+        [date]
+      ),
+    ]);
 
   const closingRecord: DailyClosingRecord | null = closingRow
     ? {
-        id: closingRow.id,
-        closingDate: closingRow.closing_date,
-        completedVisitsCount: closingRow.completed_visits_count,
+        id: String(closingRow.id),
+        closingDate: String(closingRow.closing_date),
+        completedVisitsCount: Number(closingRow.completed_visits_count),
         totalBilledToday: Number(closingRow.total_billed_today),
         newDebtsToday: Number(closingRow.new_debts_today),
         oldDebtRepaymentsToday: Number(closingRow.old_debt_repayments_today),
         expectedCash: Number(closingRow.expected_cash),
         actualCash: Number(closingRow.actual_cash),
         variance: Number(closingRow.variance),
-        note: closingRow.note,
-        closedBy: closingRow.closed_by,
-        closedAt: closingRow.closed_at,
+        note: String(closingRow.note ?? ""),
+        closedBy: String(closingRow.closed_by),
+        closedAt: String(closingRow.closed_at),
       }
     : null;
 
-  const completedStats = db
-    .prepare(`
-      SELECT
-        COUNT(*) as cnt,
-        COALESCE(SUM(total_amount), 0) as total_billed,
-        COALESCE(SUM(debt_amount), 0) as new_debts
-      FROM visits
-      WHERE visit_date = ? AND status = 'تم الفحص'
-    `)
-    .get(date) as { cnt: number; total_billed: number; new_debts: number };
-
-  const waitingRow = db
-    .prepare(
-      "SELECT COUNT(*) as cnt FROM visits WHERE visit_date = ? AND status IN ('في الانتظار', 'داخل الفحص')"
-    )
-    .get(date) as { cnt: number };
-
-  const oldDebtPaidRow = db
-    .prepare(`
-      SELECT COALESCE(SUM(amount), 0) as total
-      FROM payments
-      WHERE payment_date = ? AND payment_type = 'debt_repayment'
-    `)
-    .get(date) as { total: number };
-
-  const paymentsRows = db
-    .prepare(`
-      SELECT pay.*, p.full_name as patient_name
-      FROM payments pay
-      JOIN patients p ON p.id = pay.patient_id
-      WHERE pay.payment_date = ?
-      ORDER BY pay.created_at DESC
-    `)
-    .all(date) as {
-    id: string;
-    visit_id: string;
-    patient_id: string;
-    patient_name: string;
-    amount: number;
-    payment_date: string;
-    payment_type: "visit_payment" | "debt_repayment";
-    note: string;
-    recorded_by: string;
-    created_at: string;
-  }[];
-
-  const totalBilledToday = Number(completedStats.total_billed || 0);
-  const newDebtsToday = Number(completedStats.new_debts || 0);
-  const oldDebtRepaymentsToday = Number(oldDebtPaidRow.total || 0);
+  const totalBilledToday = Number(completedStats?.total_billed || 0);
+  const newDebtsToday = Number(completedStats?.new_debts || 0);
+  const oldDebtRepaymentsToday = Number(oldDebtPaidRow?.total || 0);
   const expectedCash =
     totalBilledToday - newDebtsToday + oldDebtRepaymentsToday;
 
@@ -2662,60 +2206,64 @@ export function getDailyClosingSummary(
     date,
     isClosed: Boolean(closingRecord),
     closingRecord,
-    completedVisitsCount: Number(completedStats.cnt || 0),
-    waitingVisitsCount: Number(waitingRow.cnt || 0),
+    completedVisitsCount: Number(completedStats?.cnt || 0),
+    waitingVisitsCount: Number(waitingRow?.cnt || 0),
     totalBilledToday,
     newDebtsToday,
     oldDebtRepaymentsToday,
     expectedCash,
     todayPayments: paymentsRows.map((p) => ({
-      id: p.id,
-      visitId: p.visit_id,
-      patientId: p.patient_id,
-      patientName: p.patient_name,
+      id: String(p.id),
+      visitId: String(p.visit_id),
+      patientId: String(p.patient_id),
+      patientName: String(p.patient_name),
       amount: Number(p.amount),
-      paymentDate: p.payment_date,
+      paymentDate: String(p.payment_date),
       paymentType: p.payment_type,
-      note: p.note,
-      recordedBy: p.recorded_by,
-      createdAt: p.created_at,
+      note: String(p.note ?? ""),
+      recordedBy: String(p.recorded_by),
+      createdAt: String(p.created_at),
     })),
   };
 }
 
-export function closeDailyRegisterInDb(
+export async function closeDailyRegisterInDb(
   date: string,
   actualCash: number,
   note: string,
   actor: StaffSession
-): DailyClosingRecord {
-  const db = getDb();
-  assertDayOpen(date);
-  const summary = getDailyClosingSummary(date);
+): Promise<DailyClosingRecord> {
+  const db = await ensureDb();
+  if (await isDayClosed(date, db)) {
+    throw new DayClosedError(date);
+  }
+  const summary = await getDailyClosingSummary(date);
   const safeActual = Math.max(0, Math.round(Number(actualCash) || 0));
   const variance = safeActual - summary.expectedCash;
-  const id = `cls-${date}`;
+  const id = `close-${date}`;
   const closedAt = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO daily_closings (
+  await qRun(
+    db,
+    `INSERT INTO daily_closings (
       id, closing_date, completed_visits_count, total_billed_today,
       new_debts_today, old_debt_repayments_today, expected_cash,
       actual_cash, variance, note, closed_by, closed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    date,
-    summary.completedVisitsCount,
-    summary.totalBilledToday,
-    summary.newDebtsToday,
-    summary.oldDebtRepaymentsToday,
-    summary.expectedCash,
-    safeActual,
-    variance,
-    note.trim(),
-    actor.displayName,
-    closedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      date,
+      summary.completedVisitsCount,
+      summary.totalBilledToday,
+      summary.newDebtsToday,
+      summary.oldDebtRepaymentsToday,
+      summary.expectedCash,
+      safeActual,
+      variance,
+      note.trim(),
+      actor.displayName,
+      closedAt,
+    ]
   );
 
   return {
@@ -2734,11 +2282,9 @@ export function closeDailyRegisterInDb(
   };
 }
 
-export function getDailyClosingsHistory(): DailyClosingRecord[] {
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT * FROM daily_closings ORDER BY closing_date DESC LIMIT 30")
-    .all() as {
+export async function getDailyClosingsHistory(): Promise<DailyClosingRecord[]> {
+  const db = await ensureDb();
+  const rows = await qAll<{
     id: string;
     closing_date: string;
     completed_visits_count: number;
@@ -2751,28 +2297,28 @@ export function getDailyClosingsHistory(): DailyClosingRecord[] {
     note: string;
     closed_by: string;
     closed_at: string;
-  }[];
+  }>(db, "SELECT * FROM daily_closings ORDER BY closing_date DESC LIMIT 30");
 
   return rows.map((r) => ({
-    id: r.id,
-    closingDate: r.closing_date,
-    completedVisitsCount: r.completed_visits_count,
+    id: String(r.id),
+    closingDate: String(r.closing_date),
+    completedVisitsCount: Number(r.completed_visits_count),
     totalBilledToday: Number(r.total_billed_today),
     newDebtsToday: Number(r.new_debts_today),
     oldDebtRepaymentsToday: Number(r.old_debt_repayments_today),
     expectedCash: Number(r.expected_cash),
     actualCash: Number(r.actual_cash),
     variance: Number(r.variance),
-    note: r.note,
-    closedBy: r.closed_by,
-    closedAt: r.closed_at,
+    note: String(r.note ?? ""),
+    closedBy: String(r.closed_by),
+    closedAt: String(r.closed_at),
   }));
 }
 
 // =========================================================================
-// Expenses & Monthly Net Profit Report (DOCTOR ONLY)
+// Expenses, Comparison Months & Monthly Net Profit Report (DOCTOR ONLY)
 // =========================================================================
-export function addExpenseInDb(
+export async function addExpenseInDb(
   input: {
     title: string;
     expenseType: ExpenseType;
@@ -2782,28 +2328,30 @@ export function addExpenseInDb(
     note?: string;
   },
   actor: StaffSession
-): ExpenseRecord {
-  const db = getDb();
+): Promise<ExpenseRecord> {
+  const db = await ensureDb();
   const id = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const date = input.expenseDate || getTodayServerISO();
   const monthKey = date.slice(0, 7);
   const amount = Math.max(0, Math.round(Number(input.amount) || 0));
   const createdAt = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO expenses (id, title, expense_type, category, amount, expense_date, month_key, note, created_by, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    input.title.trim(),
-    input.expenseType,
-    input.category.trim(),
-    amount,
-    date,
-    monthKey,
-    (input.note ?? "").trim(),
-    actor.displayName,
-    createdAt
+  await qRun(
+    db,
+    `INSERT INTO expenses (id, title, expense_type, category, amount, expense_date, month_key, note, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      input.title.trim(),
+      input.expenseType,
+      input.category.trim(),
+      amount,
+      date,
+      monthKey,
+      (input.note ?? "").trim(),
+      actor.displayName,
+      createdAt,
+    ]
   );
 
   return {
@@ -2820,34 +2368,38 @@ export function addExpenseInDb(
   };
 }
 
-export function deleteExpenseInDb(id: string): void {
-  const db = getDb();
-  db.prepare("DELETE FROM expenses WHERE id = ?").run(id);
+export async function deleteExpenseInDb(id: string): Promise<void> {
+  const db = await ensureDb();
+  await qRun(db, "DELETE FROM expenses WHERE id = ?", [id]);
 }
 
-export function addComparisonMonthInDb(monthKey: string): string {
-  const db = getDb();
+export async function addComparisonMonthInDb(monthKey: string): Promise<string> {
+  const db = await ensureDb();
   const clean = monthKey.trim();
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(clean)) {
     throw new Error("صيغة الشهر أو السنة غير صالحة.");
   }
-  const existing = db
-    .prepare("SELECT month_key FROM comparison_months WHERE month_key = ?")
-    .get(clean) as { month_key: string } | undefined;
+  const existing = await qGet<{ month_key: string }>(
+    db,
+    "SELECT month_key FROM comparison_months WHERE month_key = ?",
+    [clean]
+  );
   if (existing) {
     throw new Error(`الشهر «${formatMonthLabelDZ(clean)}» مضاف بالفعل في المقارنة.`);
   }
-  db.prepare(
-    "INSERT INTO comparison_months (month_key, created_at) VALUES (?, ?)"
-  ).run(clean, new Date().toISOString());
+  await qRun(
+    db,
+    "INSERT INTO comparison_months (month_key, created_at) VALUES (?, ?)",
+    [clean, new Date().toISOString()]
+  );
   return clean;
 }
 
-export function removeComparisonMonthInDb(monthKey: string): void {
-  const db = getDb();
-  db.prepare("DELETE FROM comparison_months WHERE month_key = ?").run(
-    monthKey.trim()
-  );
+export async function removeComparisonMonthInDb(monthKey: string): Promise<void> {
+  const db = await ensureDb();
+  await qRun(db, "DELETE FROM comparison_months WHERE month_key = ?", [
+    monthKey.trim(),
+  ]);
 }
 
 export type FinanceResetScope =
@@ -2858,168 +2410,179 @@ export type FinanceResetScope =
   | "chart_previous"
   | "chart_all";
 
-function zeroPaymentsForMonth(db: DatabaseSync, monthKey: string): void {
-  const visitRows = db
-    .prepare(
-      "SELECT DISTINCT visit_id FROM payments WHERE substr(payment_date, 1, 7) = ?"
-    )
-    .all(monthKey) as { visit_id: string }[];
-
-  db.prepare("DELETE FROM payments WHERE substr(payment_date, 1, 7) = ?").run(
-    monthKey
+async function zeroPaymentsForMonth(
+  exec: SqlExecutor,
+  monthKey: string
+): Promise<void> {
+  const visitRows = await qAll<{ visit_id: string }>(
+    exec,
+    "SELECT DISTINCT visit_id FROM payments WHERE substr(payment_date, 1, 7) = ?",
+    [monthKey]
   );
 
+  await qRun(
+    exec,
+    "DELETE FROM payments WHERE substr(payment_date, 1, 7) = ?",
+    [monthKey]
+  );
+
+  const nowIso = new Date().toISOString();
   for (const row of visitRows) {
-    const v = db
-      .prepare("SELECT visit_date FROM visits WHERE id = ?")
-      .get(row.visit_id) as { visit_date: string } | undefined;
+    const vid = String(row.visit_id);
+    const v = await qGet<{ visit_date: string }>(
+      exec,
+      "SELECT visit_date FROM visits WHERE id = ?",
+      [vid]
+    );
     if (!v) continue;
 
-    if (v.visit_date.slice(0, 7) === monthKey) {
-      db.prepare("DELETE FROM visit_services WHERE visit_id = ?").run(
-        row.visit_id
+    if (String(v.visit_date).slice(0, 7) === monthKey) {
+      await qRun(exec, "DELETE FROM visit_services WHERE visit_id = ?", [vid]);
+      await qRun(
+        exec,
+        `UPDATE visits
+         SET base_price = 0, actes_total = 0, total_amount = 0, paid_amount = 0, debt_amount = 0, updated_at = ?
+         WHERE id = ?`,
+        [nowIso, vid]
       );
-      db.prepare(`
-        UPDATE visits
-        SET base_price = 0, actes_total = 0, total_amount = 0, paid_amount = 0, debt_amount = 0, updated_at = ?
-        WHERE id = ?
-      `).run(new Date().toISOString(), row.visit_id);
     } else {
-      const paidRow = db
-        .prepare(
-          "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?"
-        )
-        .get(row.visit_id) as { total: number };
-      const newPaid = Number(paidRow.total || 0);
-      db.prepare(`
-        UPDATE visits
-        SET paid_amount = ?, total_amount = ?, debt_amount = 0, updated_at = ?
-        WHERE id = ?
-      `).run(newPaid, newPaid, new Date().toISOString(), row.visit_id);
+      const paidRow = await qGet<{ total: number }>(
+        exec,
+        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE visit_id = ?",
+        [vid]
+      );
+      const newPaid = Number(paidRow?.total || 0);
+      await qRun(
+        exec,
+        `UPDATE visits
+         SET paid_amount = ?, total_amount = ?, debt_amount = 0, updated_at = ?
+         WHERE id = ?`,
+        [newPaid, newPaid, nowIso, vid]
+      );
     }
   }
 }
 
-export function resetFinanceDataInDb(input: {
+export async function resetFinanceDataInDb(input: {
   scope: FinanceResetScope;
   monthKey: string;
-}): void {
-  const db = getDb();
+}): Promise<void> {
   const safeMonth = /^\d{4}-\d{2}$/.test(input.monthKey)
     ? input.monthKey
     : getTodayServerISO().slice(0, 7);
   const nowIso = new Date().toISOString();
 
-  db.exec("BEGIN IMMEDIATE;");
-  try {
+  await withWriteTx(async (tx) => {
     switch (input.scope) {
       case "income": {
-        zeroPaymentsForMonth(db, safeMonth);
+        await zeroPaymentsForMonth(tx, safeMonth);
         break;
       }
       case "expenses": {
-        db.prepare("DELETE FROM expenses WHERE month_key = ?").run(safeMonth);
+        await qRun(tx, "DELETE FROM expenses WHERE month_key = ?", [safeMonth]);
         break;
       }
       case "profit": {
-        zeroPaymentsForMonth(db, safeMonth);
-        db.prepare("DELETE FROM expenses WHERE month_key = ?").run(safeMonth);
+        await zeroPaymentsForMonth(tx, safeMonth);
+        await qRun(tx, "DELETE FROM expenses WHERE month_key = ?", [safeMonth]);
         break;
       }
       case "debts": {
-        db.prepare(`
-          UPDATE visits
-          SET
-            debt_amount = 0,
-            total_amount = paid_amount,
-            base_price = CASE WHEN paid_amount > actes_total THEN paid_amount - actes_total ELSE 0 END,
-            actes_total = CASE WHEN paid_amount < actes_total THEN paid_amount ELSE actes_total END,
-            status = CASE WHEN is_manual_debt = 1 THEN 'ملغى' ELSE status END,
-            updated_at = ?
-          WHERE status != 'ملغى' AND debt_amount > 0
-        `).run(nowIso);
+        await qRun(
+          tx,
+          `UPDATE visits
+           SET
+             debt_amount = 0,
+             total_amount = paid_amount,
+             base_price = CASE WHEN paid_amount > actes_total THEN paid_amount - actes_total ELSE 0 END,
+             actes_total = CASE WHEN paid_amount < actes_total THEN paid_amount ELSE actes_total END,
+             status = CASE WHEN is_manual_debt = 1 THEN 'ملغى' ELSE status END,
+             updated_at = ?
+           WHERE status != 'ملغى' AND debt_amount > 0`,
+          [nowIso]
+        );
         break;
       }
       case "chart_previous": {
-        const compRows = db
-          .prepare("SELECT month_key FROM comparison_months WHERE month_key != ?")
-          .all(safeMonth) as { month_key: string }[];
+        const compRows = await qAll<{ month_key: string }>(
+          tx,
+          "SELECT month_key FROM comparison_months WHERE month_key != ?",
+          [safeMonth]
+        );
         for (const row of compRows) {
-          zeroPaymentsForMonth(db, row.month_key);
-          db.prepare("DELETE FROM expenses WHERE month_key = ?").run(
-            row.month_key
-          );
-          db.prepare("DELETE FROM comparison_months WHERE month_key = ?").run(
-            row.month_key
-          );
+          const mk = String(row.month_key);
+          await zeroPaymentsForMonth(tx, mk);
+          await qRun(tx, "DELETE FROM expenses WHERE month_key = ?", [mk]);
+          await qRun(tx, "DELETE FROM comparison_months WHERE month_key = ?", [
+            mk,
+          ]);
         }
         break;
       }
       case "chart_all": {
-        const compRows = db
-          .prepare("SELECT month_key FROM comparison_months")
-          .all() as { month_key: string }[];
+        const compRows = await qAll<{ month_key: string }>(
+          tx,
+          "SELECT month_key FROM comparison_months"
+        );
         for (const row of compRows) {
-          zeroPaymentsForMonth(db, row.month_key);
-          db.prepare("DELETE FROM expenses WHERE month_key = ?").run(
-            row.month_key
-          );
+          const mk = String(row.month_key);
+          await zeroPaymentsForMonth(tx, mk);
+          await qRun(tx, "DELETE FROM expenses WHERE month_key = ?", [mk]);
         }
-        db.prepare("DELETE FROM comparison_months").run();
+        await qRun(tx, "DELETE FROM comparison_months");
         break;
       }
       default:
         throw new Error("نطاق التصفير غير صالح.");
     }
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+  });
 }
 
-export function getMonthlyFinanceReport(
+export async function getMonthlyFinanceReport(
   monthKey = getTodayServerISO().slice(0, 7)
-): MonthlyFinanceReport {
-  const db = getDb();
+): Promise<MonthlyFinanceReport> {
+  const db = await ensureDb();
 
-  const payRow = db
-    .prepare(`
-      SELECT
+  const [payRow, debtRow, expenseRows, compMonths] = await Promise.all([
+    qGet<{
+      total_cash: number;
+      visit_cash: number;
+      debt_cash: number;
+    }>(
+      db,
+      `SELECT
         COALESCE(SUM(amount), 0) as total_cash,
         COALESCE(SUM(CASE WHEN payment_type = 'visit_payment' THEN amount ELSE 0 END), 0) as visit_cash,
         COALESCE(SUM(CASE WHEN payment_type = 'debt_repayment' THEN amount ELSE 0 END), 0) as debt_cash
-      FROM payments
-      WHERE substr(payment_date, 1, 7) = ?
-    `)
-    .get(monthKey) as {
-    total_cash: number;
-    visit_cash: number;
-    debt_cash: number;
-  };
-
-  const debtRow = db
-    .prepare(
-      "SELECT COALESCE(SUM(debt_amount), 0) as total FROM visits WHERE status != 'ملغى' AND debt_amount > 0"
-    )
-    .get() as { total: number };
-
-  const expenseRows = db
-    .prepare(
-      "SELECT * FROM expenses WHERE month_key = ? ORDER BY expense_date DESC, created_at DESC"
-    )
-    .all(monthKey) as {
-    id: string;
-    title: string;
-    expense_type: ExpenseType;
-    category: string;
-    amount: number;
-    expense_date: string;
-    month_key: string;
-    note: string;
-    created_by: string;
-    created_at: string;
-  }[];
+       FROM payments
+       WHERE substr(payment_date, 1, 7) = ?`,
+      [monthKey]
+    ),
+    qGet<{ total: number }>(
+      db,
+      "SELECT COALESCE(SUM(debt_amount), 0) as total FROM visits WHERE status NOT IN ('ملغى', 'بانتظار الدفع', 'غائب') AND debt_amount > 0"
+    ),
+    qAll<{
+      id: string;
+      title: string;
+      expense_type: ExpenseType;
+      category: string;
+      amount: number;
+      expense_date: string;
+      month_key: string;
+      note: string;
+      created_by: string;
+      created_at: string;
+    }>(
+      db,
+      "SELECT * FROM expenses WHERE month_key = ? ORDER BY expense_date DESC, created_at DESC",
+      [monthKey]
+    ),
+    qAll<{ month_key: string }>(
+      db,
+      "SELECT month_key FROM comparison_months ORDER BY month_key ASC"
+    ),
+  ]);
 
   const fixedExpensesTotal = expenseRows
     .filter((e) => e.expense_type === "fixed")
@@ -3028,64 +2591,63 @@ export function getMonthlyFinanceReport(
     .filter((e) => e.expense_type === "variable")
     .reduce((s, e) => s + Number(e.amount), 0);
   const totalExpenses = fixedExpensesTotal + variableExpensesTotal;
-  const totalCashCollected = Number(payRow.total_cash || 0);
+  const totalCashCollected = Number(payRow?.total_cash || 0);
   const netProfit = totalCashCollected - totalExpenses;
 
-  // Build chart ONLY from months saved in comparison_months (real SQLite data, sorted chronologically!)
-  const compMonths = db
-    .prepare("SELECT month_key FROM comparison_months ORDER BY month_key ASC")
-    .all() as { month_key: string }[];
-
-  const monthlySeries: MonthlyChartPoint[] = compMonths.map((row) => {
-    const mk = row.month_key;
-    const pSum = db
-      .prepare(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM payments WHERE substr(payment_date, 1, 7) = ?"
-      )
-      .get(mk) as { s: number };
-    const eSum = db
-      .prepare(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM expenses WHERE month_key = ?"
-      )
-      .get(mk) as { s: number };
-    const vCnt = db
-      .prepare(
-        "SELECT COUNT(*) as c FROM visits WHERE substr(visit_date, 1, 7) = ? AND status != 'ملغى' AND is_manual_debt = 0"
-      )
-      .get(mk) as { c: number };
-    const inc = Number(pSum.s || 0);
-    const exp = Number(eSum.s || 0);
-    return {
-      monthKey: mk,
-      monthLabel: formatMonthLabelDZ(mk),
-      incomeCash: inc,
-      expensesTotal: exp,
-      netProfit: inc - exp,
-      visitsCount: Number(vCnt.c || 0),
-    };
-  });
+  const monthlySeries: MonthlyChartPoint[] = await Promise.all(
+    compMonths.map(async (row) => {
+      const mk = String(row.month_key);
+      const [pSum, eSum, vCnt] = await Promise.all([
+        qGet<{ s: number }>(
+          db,
+          "SELECT COALESCE(SUM(amount), 0) as s FROM payments WHERE substr(payment_date, 1, 7) = ?",
+          [mk]
+        ),
+        qGet<{ s: number }>(
+          db,
+          "SELECT COALESCE(SUM(amount), 0) as s FROM expenses WHERE month_key = ?",
+          [mk]
+        ),
+        qGet<{ c: number }>(
+          db,
+          "SELECT COUNT(*) as c FROM visits WHERE substr(visit_date, 1, 7) = ? AND status != 'ملغى' AND is_manual_debt = 0",
+          [mk]
+        ),
+      ]);
+      const inc = Number(pSum?.s || 0);
+      const exp = Number(eSum?.s || 0);
+      return {
+        monthKey: mk,
+        monthLabel: formatMonthLabelDZ(mk),
+        incomeCash: inc,
+        expensesTotal: exp,
+        netProfit: inc - exp,
+        visitsCount: Number(vCnt?.c || 0),
+      };
+    })
+  );
 
   return {
     monthKey,
     totalCashCollected,
-    visitCashCollected: Number(payRow.visit_cash || 0),
-    debtRepaymentsCollected: Number(payRow.debt_cash || 0),
-    outstandingDebtsTotal: Number(debtRow.total || 0),
+    visitCashCollected: Number(payRow?.visit_cash || 0),
+    debtRepaymentsCollected: Number(payRow?.debt_cash || 0),
+    outstandingDebtsTotal: Number(debtRow?.total || 0),
     totalExpenses,
     fixedExpensesTotal,
     variableExpensesTotal,
     netProfit,
     expenses: expenseRows.map((e) => ({
-      id: e.id,
-      title: e.title,
+      id: String(e.id),
+      title: String(e.title),
       expenseType: e.expense_type,
-      category: e.category,
+      category: String(e.category),
       amount: Number(e.amount),
-      expenseDate: e.expense_date,
-      monthKey: e.month_key,
-      note: e.note,
-      createdBy: e.created_by,
-      createdAt: e.created_at,
+      expenseDate: String(e.expense_date),
+      monthKey: String(e.month_key),
+      note: String(e.note ?? ""),
+      createdBy: String(e.created_by),
+      createdAt: String(e.created_at),
     })),
     monthlySeries,
   };
