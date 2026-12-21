@@ -282,18 +282,24 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     void bootstrap();
 
     const intervalId = window.setInterval(() => {
-      void refreshPublic();
-    }, 5000);
+      if (!document.hidden) {
+        void refreshPublic();
+      }
+    }, 20000);
 
-    const onFocus = () => {
-      void refreshPublic();
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden) {
+        void refreshPublic();
+      }
     };
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
 
     return () => {
       active = false;
       window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
     };
   }, [applyDashboardPayload, applyPublicPayload, refreshPublic]);
 
