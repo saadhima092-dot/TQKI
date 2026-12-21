@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const session = authenticateUserInDb(username, secret, mode);
+  const session = await authenticateUserInDb(username, secret, mode);
   if (!session) {
     return NextResponse.json(
       {
