@@ -50,10 +50,12 @@ export function StaffLoginGate() {
         <div className="max-w-7xl mx-auto rounded-2xl glass-card-strong px-5 py-3.5 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-3">
             <img
-              src="/images/logo.png"
+              src="/images/logo.webp"
               alt="Dr. Fellah Amar — Chirurgie orthopédique"
-              width={720}
-              height={335}
+              width={420}
+              height={195}
+              loading="eager"
+              decoding="async"
               className="h-10 sm:h-11 w-auto object-contain shrink-0"
             />
             <div className="hidden sm:block border-r border-slate-200 pr-3">
@@ -84,10 +86,12 @@ export function StaffLoginGate() {
           <div className="space-y-3 text-center">
             <div className="flex justify-center pb-1">
               <img
-                src="/images/logo.png"
+                src="/images/logo.webp"
                 alt="Dr. Fellah Amar — Chirurgie orthopédique"
-                width={720}
-                height={335}
+                width={420}
+                height={195}
+                loading="eager"
+                decoding="async"
                 className="h-16 sm:h-20 w-auto object-contain mx-auto"
               />
             </div>
