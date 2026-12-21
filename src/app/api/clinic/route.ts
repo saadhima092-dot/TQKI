@@ -45,25 +45,49 @@ export const dynamic = "force-dynamic";
 
 const COOKIE_NAME = "ortho_staff_token";
 
-function buildRoleScopedDashboardPayload(role: "doctor" | "secretary") {
+async function buildRoleScopedDashboardPayload(role: "doctor" | "secretary") {
   const today = getTodayServerISO();
+  const [
+    clinicSettings,
+    queueMetrics,
+    services,
+    patients,
+    todayVisits,
+    debts,
+    settledDebts,
+    todayClosing,
+  ] = await Promise.all([
+    getClinicSettings(),
+    getLiveQueueMetrics(today),
+    getServicesInDb(),
+    getPatientsSummaryInDb(),
+    getVisitsForDate(today),
+    getPatientDebtsInDb(),
+    getSettledDebtsInDb(),
+    getDailyClosingSummary(today),
+  ]);
+
   const base = {
     serverDate: today,
-    clinicSettings: getClinicSettings(),
-    queueMetrics: getLiveQueueMetrics(today),
-    services: getServicesInDb(),
-    patients: getPatientsSummaryInDb(),
-    todayVisits: getVisitsForDate(today),
-    debts: getPatientDebtsInDb(),
-    settledDebts: getSettledDebtsInDb(),
-    todayClosing: getDailyClosingSummary(today),
+    clinicSettings,
+    queueMetrics,
+    services,
+    patients,
+    todayVisits,
+    debts,
+    settledDebts,
+    todayClosing,
   };
 
   if (role === "doctor") {
+    const [dailyClosingsHistory, monthlyFinance] = await Promise.all([
+      getDailyClosingsHistory(),
+      getMonthlyFinanceReport(today.slice(0, 7)),
+    ]);
     return {
       ...base,
-      dailyClosingsHistory: getDailyClosingsHistory(),
-      monthlyFinance: getMonthlyFinanceReport(today.slice(0, 7)),
+      dailyClosingsHistory,
+      monthlyFinance,
     };
   }
 
@@ -88,7 +112,7 @@ export async function GET() {
 
   return NextResponse.json({
     ok: true,
-    ...buildRoleScopedDashboardPayload(session.role),
+    ...(await buildRoleScopedDashboardPayload(session.role)),
   });
 }
 
@@ -168,7 +192,7 @@ export async function POST(req: Request) {
         const raw = String(body?.status ?? "open");
         const status: ClinicStatus =
           raw === "break" || raw === "closed" ? raw : "open";
-        result = setClinicStatusInDb(status);
+        result = await setClinicStatusInDb(status);
         break;
       }
 
@@ -181,7 +205,7 @@ export async function POST(req: Request) {
             { status: 400 }
           );
         }
-        result = addVisitInDb(
+        result = await addVisitInDb(
           {
             patientId: body?.patientId ? String(body.patientId) : undefined,
             patientName,
@@ -209,7 +233,7 @@ export async function POST(req: Request) {
       }
 
       case "confirmCheckoutPayment": {
-        confirmCheckoutPaymentInDb(
+        await confirmCheckoutPaymentInDb(
           {
             visitId: String(body?.visitId ?? ""),
             paidNow: Number(body?.paidNow ?? 0),
@@ -221,7 +245,7 @@ export async function POST(req: Request) {
       }
 
       case "updateVisitStatus": {
-        updateVisitStatusInDb(
+        await updateVisitStatusInDb(
           String(body?.visitId ?? ""),
           String(body?.status ?? "في الانتظار") as QueueStatus
         );
@@ -229,7 +253,7 @@ export async function POST(req: Request) {
       }
 
       case "callNextPatient": {
-        result = callNextPatientInDb({
+        result = await callNextPatientInDb({
           visitTypeCode: body?.visitTypeCode
             ? String(body.visitTypeCode)
             : undefined,
@@ -246,7 +270,7 @@ export async function POST(req: Request) {
 
       case "reorderVisit": {
         const dir = String(body?.direction ?? "up");
-        reorderVisitInDb(
+        await reorderVisitInDb(
           String(body?.visitId ?? ""),
           dir === "down" || dir === "front" ? dir : "up"
         );
@@ -254,7 +278,7 @@ export async function POST(req: Request) {
       }
 
       case "updateVisitServices": {
-        updateVisitServicesInDb(
+        await updateVisitServicesInDb(
           String(body?.visitId ?? ""),
           String(body?.visitTypeCode ?? "consultation"),
           Array.isArray(body?.acteIds) ? body.acteIds.map(String) : []
@@ -263,22 +287,22 @@ export async function POST(req: Request) {
       }
 
       case "deleteVisit": {
-        deleteVisitInDb(String(body?.visitId ?? ""));
+        await deleteVisitInDb(String(body?.visitId ?? ""));
         break;
       }
 
       case "archiveVisitFromQueue": {
-        archiveVisitFromQueueInDb(String(body?.visitId ?? ""));
+        await archiveVisitFromQueueInDb(String(body?.visitId ?? ""));
         break;
       }
 
       case "clearFinishedFromQueue": {
-        result = clearFinishedFromQueueInDb(getTodayServerISO());
+        result = await clearFinishedFromQueueInDb(getTodayServerISO());
         break;
       }
 
       case "recordPayment": {
-        recordPaymentInDb(
+        await recordPaymentInDb(
           {
             visitId: String(body?.visitId ?? ""),
             amount: Number(body?.amount ?? 0),
@@ -295,7 +319,7 @@ export async function POST(req: Request) {
       }
 
       case "addDebt": {
-        result = addDebtInDb(
+        result = await addDebtInDb(
           {
             patientId: body?.patientId ? String(body.patientId) : undefined,
             patientName: String(body?.patientName ?? ""),
@@ -311,7 +335,7 @@ export async function POST(req: Request) {
       }
 
       case "updateDebtMeta": {
-        updateDebtMetaInDb({
+        await updateDebtMetaInDb({
           visitId: String(body?.visitId ?? ""),
           patientPhone: String(body?.patientPhone ?? ""),
           note: String(body?.note ?? ""),
@@ -321,7 +345,7 @@ export async function POST(req: Request) {
 
       case "closeDailyRegister": {
         const date = String(body?.date ?? getTodayServerISO());
-        result = closeDailyRegisterInDb(
+        result = await closeDailyRegisterInDb(
           date,
           Number(body?.actualCash ?? 0),
           String(body?.note ?? ""),
@@ -331,7 +355,7 @@ export async function POST(req: Request) {
       }
 
       case "upsertService": {
-        result = upsertServiceInDb({
+        result = await upsertServiceInDb({
           id: body?.id ? String(body.id) : undefined,
           code: String(body?.code ?? ""),
           nameAr: String(body?.nameAr ?? ""),
@@ -344,18 +368,18 @@ export async function POST(req: Request) {
       }
 
       case "deleteService": {
-        result = deleteServiceInDb(String(body?.serviceId ?? ""));
+        result = await deleteServiceInDb(String(body?.serviceId ?? ""));
         break;
       }
 
       case "updateClinicSettings": {
         const settings = (body?.settings ?? {}) as Record<string, unknown>;
-        result = updateClinicSettingsInDb(settings);
+        result = await updateClinicSettingsInDb(settings);
         break;
       }
 
       case "addExpense": {
-        result = addExpenseInDb(
+        result = await addExpenseInDb(
           {
             title: String(body?.title ?? ""),
             expenseType: (body?.expenseType === "fixed"
@@ -372,17 +396,17 @@ export async function POST(req: Request) {
       }
 
       case "deleteExpense": {
-        deleteExpenseInDb(String(body?.expenseId ?? ""));
+        await deleteExpenseInDb(String(body?.expenseId ?? ""));
         break;
       }
 
       case "addComparisonMonth": {
-        result = addComparisonMonthInDb(String(body?.monthKey ?? ""));
+        result = await addComparisonMonthInDb(String(body?.monthKey ?? ""));
         break;
       }
 
       case "removeComparisonMonth": {
-        removeComparisonMonthInDb(String(body?.monthKey ?? ""));
+        await removeComparisonMonthInDb(String(body?.monthKey ?? ""));
         break;
       }
 
@@ -402,7 +426,7 @@ export async function POST(req: Request) {
             { status: 400 }
           );
         }
-        resetFinanceDataInDb({
+        await resetFinanceDataInDb({
           scope: rawScope as FinanceResetScope,
           monthKey: String(body?.monthKey ?? getTodayServerISO().slice(0, 7)),
         });
@@ -419,7 +443,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       result,
-      ...buildRoleScopedDashboardPayload(session.role),
+      ...(await buildRoleScopedDashboardPayload(session.role)),
     });
   } catch (err) {
     if (err instanceof DayClosedError) {
