@@ -36,6 +36,6 @@ export async function GET(req: Request) {
       ? monthParam
       : getTodayServerISO().slice(0, 7);
 
-  const report = getMonthlyFinanceReport(monthKey);
+  const report = await getMonthlyFinanceReport(monthKey);
   return NextResponse.json({ ok: true, report });
 }
