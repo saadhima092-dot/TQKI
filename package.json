@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "@types/three": "^0.187.0",
     "firebase": "^13.5.0",
     "framer-motion": "^15.0.3",
