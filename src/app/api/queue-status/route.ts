@@ -10,6 +10,6 @@ export async function GET(req: Request) {
   if (!q) {
     return NextResponse.json({ results: [] });
   }
-  const results = lookupQueueByPhoneOrNumber(q);
+  const results = await lookupQueueByPhoneOrNumber(q);
   return NextResponse.json({ results });
 }
