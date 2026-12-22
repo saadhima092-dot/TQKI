@@ -1,19 +1,29 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useClinic } from "@/lib/clinic-store";
 import { formatMoneyDZD, getClinicStatusMeta } from "@/lib/seed-data";
 import { StaffLoginGate } from "@/components/dashboard/StaffLoginGate";
 import { QueueManagementTab } from "@/components/dashboard/QueueManagementTab";
+import { AppointmentRequestsTab } from "@/components/dashboard/AppointmentRequestsTab";
 import { DebtsTab } from "@/components/dashboard/DebtsTab";
 import { CashClosingTab } from "@/components/dashboard/CashClosingTab";
 import { ProfitAndExpensesTab } from "@/components/dashboard/ProfitAndExpensesTab";
 import { ServicesAndSettingsTab } from "@/components/dashboard/ServicesAndSettingsTab";
 
-type DashboardTabId = "queue" | "debts" | "closing" | "finance" | "settings";
+type DashboardTabId =
+  | "queue"
+  | "requests"
+  | "debts"
+  | "closing"
+  | "finance"
+  | "settings";
 
-export default function DashboardPage() {
+function DashboardContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const {
     hydrated,
     staffSession,
@@ -27,7 +37,61 @@ export default function DashboardPage() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const isDoctor = staffSession?.role === "doctor";
+  const defaultTabForRole: DashboardTabId = isDoctor ? "closing" : "queue";
+  const profitEnabled = Boolean(clinicSettings.enableProfitTracking);
   const currency = clinicSettings.currency || "دج";
+  const pendingRequestsCount = useMemo(
+    () =>
+      (dashboard?.appointmentRequests ?? []).filter(
+        (r) => r.status === "pending"
+      ).length,
+    [dashboard?.appointmentRequests]
+  );
+
+  // Sync default landing tab when role hydrates & guard direct ?tab= access
+  const urlTabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (!hydrated || !staffSession) return;
+    if (urlTabParam === "finance" && (!isDoctor || !profitEnabled)) {
+      setActiveTab(defaultTabForRole);
+      router.replace("/dashboard");
+      return;
+    }
+    if (urlTabParam === "settings" && !isDoctor) {
+      setActiveTab("queue");
+      router.replace("/dashboard");
+      return;
+    }
+    if (
+      urlTabParam === "queue" ||
+      urlTabParam === "requests" ||
+      urlTabParam === "debts" ||
+      urlTabParam === "closing" ||
+      urlTabParam === "finance" ||
+      urlTabParam === "settings"
+    ) {
+      setActiveTab(urlTabParam);
+    } else {
+      setActiveTab(defaultTabForRole);
+    }
+  }, [
+    hydrated,
+    staffSession,
+    urlTabParam,
+    isDoctor,
+    profitEnabled,
+    defaultTabForRole,
+    router,
+  ]);
+
+  useEffect(() => {
+    if (activeTab === "finance" && !profitEnabled) {
+      setActiveTab(defaultTabForRole);
+      if (urlTabParam === "finance") {
+        router.replace("/dashboard");
+      }
+    }
+  }, [activeTab, profitEnabled, urlTabParam, defaultTabForRole, router]);
   const totalDebtAmount = useMemo(
     () => (dashboard?.debts ?? []).reduce((s, g) => s + g.totalDebt, 0),
     [dashboard?.debts]
@@ -46,46 +110,91 @@ export default function DashboardPage() {
     label: string;
     subtitle: string;
     badge?: string;
+    badgeTone?: "default" | "amber";
     doctorOnly?: boolean;
-  }> = [
-    {
-      id: "queue",
-      label: "الطابور اليومي",
-      subtitle: isDoctor
-        ? "متابعة وإدارة قائمة الانتظار"
-        : "تسجيل وإدارة قائمة الانتظار",
-      badge: String(queueMetrics.waitingCount),
-    },
-    {
-      id: "debts",
-      label: "الديون والمتأخرات",
-      subtitle: "Crédit / Reste à payer",
-      badge:
-        totalDebtAmount > 0 ? String(dashboard?.debts?.length ?? 0) : undefined,
-    },
-    {
-      id: "closing",
-      label: "صندوق اليوم",
-      subtitle: isDoctor ? "إغلاق وحفظ الصندوق" : "ملخص اليوم الحالي فقط",
-    },
-    {
-      id: "finance",
-      label: "المصاريف والأرباح الشهرية",
-      subtitle: "صافي الربح والتقارير",
-      doctorOnly: true,
-    },
-    {
-      id: "settings",
-      label: "التسعيرات وإعدادات العيادة",
-      subtitle: "الأسعار وأوقات العمل",
-      doctorOnly: true,
-    },
-  ];
+    hidden?: boolean;
+  }> = isDoctor
+    ? [
+        {
+          id: "closing",
+          label: "صندوق اليوم",
+          subtitle: "متابعة مداخيل اليوم",
+        },
+        {
+          id: "debts",
+          label: "الديون والمتأخرات",
+          subtitle: "عرض ومراقبة الديون",
+          badge:
+            totalDebtAmount > 0
+              ? String(dashboard?.debts?.length ?? 0)
+              : undefined,
+        },
+        {
+          id: "finance",
+          label: "المصاريف والأرباح الشهرية",
+          subtitle: "صافي الربح والتقارير",
+          doctorOnly: true,
+          hidden: !profitEnabled,
+        },
+        {
+          id: "settings",
+          label: "التسعيرات وإعدادات العيادة",
+          subtitle: "الأسعار وأوقات العمل",
+          doctorOnly: true,
+        },
+        {
+          id: "queue",
+          label: "الطابور اليومي",
+          subtitle: "مراقبة فقط (إدارة السكرتيرة)",
+          badge: String(queueMetrics.waitingCount),
+        },
+        {
+          id: "requests",
+          label: "طلبات المواعيد",
+          subtitle: "عرض الطلبات الواردة",
+          badge:
+            pendingRequestsCount > 0 ? String(pendingRequestsCount) : undefined,
+          badgeTone: "amber",
+        },
+      ]
+    : [
+        {
+          id: "queue",
+          label: "الطابور اليومي",
+          subtitle: "إدارة كاملة + نداء المريض",
+          badge: String(queueMetrics.waitingCount),
+        },
+        {
+          id: "requests",
+          label: "طلبات المواعيد",
+          subtitle: "تأكيد وإدخال للطابور",
+          badge:
+            pendingRequestsCount > 0 ? String(pendingRequestsCount) : undefined,
+          badgeTone: "amber",
+        },
+        {
+          id: "debts",
+          label: "الديون والمتأخرات",
+          subtitle: "Crédit / Reste à payer",
+          badge:
+            totalDebtAmount > 0
+              ? String(dashboard?.debts?.length ?? 0)
+              : undefined,
+        },
+        {
+          id: "closing",
+          label: "صندوق اليوم",
+          subtitle: "متابعة مداخيل اليوم",
+        },
+      ];
 
-  const visibleNav = navItems.filter((item) => !item.doctorOnly || isDoctor);
+  const visibleNav = navItems.filter(
+    (item) => (!item.doctorOnly || isDoctor) && !item.hidden
+  );
   const safeTab: DashboardTabId =
-    !isDoctor && (activeTab === "finance" || activeTab === "settings")
-      ? "queue"
+    (!isDoctor && (activeTab === "finance" || activeTab === "settings")) ||
+    (activeTab === "finance" && !profitEnabled)
+      ? defaultTabForRole
       : activeTab;
 
   if (!hydrated) {
@@ -113,12 +222,16 @@ export default function DashboardPage() {
         }`}
       >
         <div className="p-4 lg:p-5 space-y-6">
-          {/* Brand Logo + Collapse Toggle */}
-          <div className="flex items-center justify-between gap-2">
+          {/* Brand Logo + Collapse Toggle (Unclipped full logo inside white card) */}
+          <div
+            className={`flex items-center gap-2 ${
+              sidebarCollapsed ? "flex-col justify-center" : "justify-between"
+            }`}
+          >
             {!sidebarCollapsed ? (
               <Link
                 href="/"
-                className="bg-white rounded-xl p-2 flex-1 flex items-center justify-center shadow-sm"
+                className="bg-white rounded-xl p-2.5 flex-1 min-w-0 flex items-center justify-center shadow-sm"
                 title="العودة للموقع الرئيسي"
               >
                 <img
@@ -127,13 +240,13 @@ export default function DashboardPage() {
                   width={420}
                   height={195}
                   decoding="async"
-                  className="h-11 w-auto max-w-full object-contain"
+                  className="block w-full h-auto max-h-16 object-contain"
                 />
               </Link>
             ) : (
               <Link
                 href="/"
-                className="bg-white rounded-xl p-1 w-10 h-10 flex items-center justify-center shrink-0"
+                className="bg-white rounded-xl p-1.5 w-12 h-12 flex items-center justify-center shrink-0 shadow-sm"
                 title="Dr. Fellah Amar"
               >
                 <img
@@ -142,7 +255,7 @@ export default function DashboardPage() {
                   width={420}
                   height={195}
                   decoding="async"
-                  className="w-full h-auto object-contain"
+                  className="block w-full h-full object-contain"
                 />
               </Link>
             )}
@@ -175,8 +288,8 @@ export default function DashboardPage() {
               </div>
               <div className="text-[11px] text-slate-400">
                 {isDoctor
-                  ? "صلاحيات كاملة (الطابور + الصندوق + الأرباح)"
-                  : "صلاحية الطابور والديون وصندوق اليوم فقط"}
+                  ? "مراقبة وإعدادات (الصندوق + الأرباح + الأسعار)"
+                  : "إدارة كاملة للطابور والمواعيد والدفع"}
               </div>
             </div>
           )}
@@ -216,7 +329,9 @@ export default function DashboardPage() {
                       className={`px-2 py-0.5 rounded-full text-xs font-extrabold tabular-nums ${
                         active
                           ? "bg-white text-[#0F766E]"
-                          : "bg-white/15 text-white"
+                          : item.badgeTone === "amber"
+                            ? "bg-amber-400 text-[#0F172A]"
+                            : "bg-white/15 text-white"
                       }`}
                     >
                       {item.badge}
@@ -294,12 +409,31 @@ export default function DashboardPage() {
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {safeTab === "queue" && <QueueManagementTab role={staffSession.role} />}
+          {safeTab === "requests" && <AppointmentRequestsTab />}
           {safeTab === "debts" && <DebtsTab role={staffSession.role} />}
           {safeTab === "closing" && <CashClosingTab role={staffSession.role} />}
-          {safeTab === "finance" && isDoctor && <ProfitAndExpensesTab />}
+          {safeTab === "finance" && isDoctor && profitEnabled && (
+            <ProfitAndExpensesTab />
+          )}
           {safeTab === "settings" && isDoctor && <ServicesAndSettingsTab />}
         </main>
       </div>
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+          <div className="glass-card rounded-3xl px-8 py-6 text-sm font-bold text-[#0F172A]">
+            جارٍ تحميل لوحة إدارة العيادة...
+          </div>
+        </div>
+      }
+    >
+      <DashboardContent />
+    </Suspense>
   );
 }
