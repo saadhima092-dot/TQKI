@@ -22,6 +22,13 @@ export interface StaffSession {
   role: StaffRole;
 }
 
+export interface StaffAccountMeta {
+  id: string;
+  username: string;
+  displayName: string;
+  role: StaffRole;
+}
+
 export interface ServiceItem {
   id: string;
   code: string;

@@ -23,6 +23,7 @@ import {
   QueueLookupItem,
   QueueStatus,
   ServiceItem,
+  StaffAccountMeta,
   StaffRole,
   StaffSession,
   VisitRecord,
@@ -487,17 +488,18 @@ async function seedFreshDatabase(client: Client): Promise<void> {
     }[] = [
       {
         id: "user-doctor-1",
-        username: "doctor",
-        password: "Doctor@2026",
-        pin: "1984",
+        username: process.env.DOCTOR_INITIAL_USERNAME?.trim() || "doctor",
+        password: process.env.DOCTOR_INITIAL_PASSWORD?.trim() || "Doctor@2026",
+        pin: process.env.DOCTOR_INITIAL_PIN?.trim() || "1984",
         displayName: "د. عمار فلاح",
         role: "doctor",
       },
       {
         id: "user-sec-1",
-        username: "secretaire",
-        password: "Staff@2026",
-        pin: "2026",
+        username:
+          process.env.SECRETARY_INITIAL_USERNAME?.trim() || "secretaire",
+        password: process.env.SECRETARY_INITIAL_PASSWORD?.trim() || "Staff@2026",
+        pin: process.env.SECRETARY_INITIAL_PIN?.trim() || "2026",
         displayName: "أمينة بن علي (السكرتيرة)",
         role: "secretary",
       },
@@ -629,6 +631,102 @@ export async function authenticateUserInDb(
     uid: userRow.id,
     username: userRow.username,
     displayName: userRow.display_name,
+    role: userRow.role,
+  };
+}
+
+export async function listStaffAccountsInDb(): Promise<StaffAccountMeta[]> {
+  const db = await ensureDb();
+  const rows = await qAll<{
+    id: string;
+    username: string;
+    display_name: string;
+    role: StaffRole;
+  }>(
+    db,
+    "SELECT id, username, display_name, role FROM users ORDER BY CASE role WHEN 'doctor' THEN 0 ELSE 1 END ASC"
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    username: String(r.username),
+    displayName: String(r.display_name),
+    role: r.role,
+  }));
+}
+
+export async function updateStaffCredentialsInDb(input: {
+  role: StaffRole;
+  newUsername?: string;
+  newPassword?: string;
+  newPin?: string;
+}): Promise<StaffAccountMeta> {
+  const db = await ensureDb();
+  const userRow = await qGet<{
+    id: string;
+    username: string;
+    display_name: string;
+    role: StaffRole;
+  }>(
+    db,
+    "SELECT id, username, display_name, role FROM users WHERE role = ? LIMIT 1",
+    [input.role]
+  );
+  if (!userRow) {
+    throw new Error("الحساب غير موجود في قاعدة البيانات.");
+  }
+
+  const nextUsername = input.newUsername?.trim() || userRow.username;
+  if (nextUsername.length < 3 || /\s/.test(nextUsername)) {
+    throw new Error("اسم المستخدم يجب أن لا يقل عن 3 أحرف ودون مسافات.");
+  }
+
+  const newPassword = input.newPassword ?? "";
+  const newPin = (input.newPin ?? "").trim();
+
+  if (newPassword && newPassword.length < 6) {
+    throw new Error("كلمة المرور الجديدة يجب أن لا تقل عن 6 أحرف.");
+  }
+  if (newPin && !/^\d{4,8}$/.test(newPin)) {
+    throw new Error("رمز PIN يجب أن يتكون من 4 إلى 8 أرقام فقط.");
+  }
+
+  if (nextUsername.toLowerCase() !== userRow.username.toLowerCase()) {
+    const clash = await qGet<{ id: string }>(
+      db,
+      "SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?",
+      [nextUsername, userRow.id]
+    );
+    if (clash) {
+      throw new Error("اسم المستخدم هذا مستخدم لحساب آخر بالفعل.");
+    }
+    await qRun(db, "UPDATE users SET username = ? WHERE id = ?", [
+      nextUsername,
+      userRow.id,
+    ]);
+  }
+
+  if (newPassword) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    await qRun(
+      db,
+      "UPDATE users SET password_hash = ?, salt = ? WHERE id = ?",
+      [hashSecret(newPassword, salt), salt, userRow.id]
+    );
+  }
+
+  if (newPin) {
+    const pinSalt = crypto.randomBytes(16).toString("hex");
+    await qRun(
+      db,
+      "UPDATE users SET pin_hash = ?, pin_salt = ? WHERE id = ?",
+      [hashSecret(newPin, pinSalt), pinSalt, userRow.id]
+    );
+  }
+
+  return {
+    id: String(userRow.id),
+    username: nextUsername,
+    displayName: String(userRow.display_name),
     role: userRow.role,
   };
 }

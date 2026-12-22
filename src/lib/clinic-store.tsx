@@ -23,6 +23,8 @@ import {
   QueueDaysSummary,
   QueueStatus,
   ServiceItem,
+  StaffAccountMeta,
+  StaffRole,
   StaffSession,
   VisitRecord,
 } from "./types";
@@ -46,6 +48,7 @@ export interface DashboardPayload {
   dailyClosingsHistory: DailyClosingRecord[];
   monthlyFinance: MonthlyFinanceReport | null;
   appointmentRequests: AppointmentRequestRecord[];
+  staffAccounts?: StaffAccountMeta[];
 }
 
 interface ClinicContextValue {
@@ -160,6 +163,12 @@ interface ClinicContextValue {
   updateClinicSettings: (
     settings: Partial<ClinicSettings>
   ) => Promise<{ ok: boolean; error?: string }>;
+  updateStaffCredentials: (input: {
+    targetRole: StaffRole;
+    newUsername?: string;
+    newPassword?: string;
+    newPin?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   addExpense: (input: {
     title: string;
     expenseType: ExpenseType;
@@ -600,6 +609,16 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     [mutateClinic]
   );
 
+  const updateStaffCredentials = useCallback(
+    (input: {
+      targetRole: StaffRole;
+      newUsername?: string;
+      newPassword?: string;
+      newPin?: string;
+    }) => mutateClinic({ action: "updateStaffCredentials", ...input }),
+    [mutateClinic]
+  );
+
   const submitAppointmentRequest = useCallback(
     async (input: {
       patientName: string;
@@ -725,6 +744,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         upsertService,
         deleteService,
         updateClinicSettings,
+        updateStaffCredentials,
         addExpense,
         deleteExpense,
         addComparisonMonth,
