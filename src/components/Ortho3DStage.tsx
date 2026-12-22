@@ -1270,8 +1270,8 @@ export function Ortho3DStage() {
   const [tealHighlight, setTealHighlight] = useState(true);
   const tealHighlightRef = useRef(true);
 
-  const [showHotspots, setShowHotspots] = useState(true);
-  const showHotspotsRef = useRef(true);
+  const [showHotspots, setShowHotspots] = useState(false);
+  const showHotspotsRef = useRef(false);
 
   // Knee-specific patella visibility
   const [showPatella, setShowPatella] = useState(true);
@@ -2836,11 +2836,13 @@ export function Ortho3DStage() {
           <button
             type="button"
             onClick={() => setShowHotspots((v) => !v)}
-            className="flex items-center justify-between px-2 py-1 rounded-xl hover:bg-slate-100/80 transition cursor-pointer"
+            className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl hover:bg-slate-100/80 transition cursor-pointer"
           >
-            <span className="text-slate-700">النقاط التشريحية</span>
+            <span className="text-slate-700 font-bold">
+              {showHotspots ? "إخفاء التسميات" : "إظهار التسميات"}
+            </span>
             <span
-              className={`w-2.5 h-2.5 rounded-full ${
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                 showHotspots
                   ? "bg-teal-500 ring-2 ring-teal-200"
                   : "bg-slate-300 ring-2 ring-slate-200"

@@ -156,6 +156,24 @@ export function RheumatologyIcon({ className = "w-6 h-6" }: { className?: string
   );
 }
 
+export function DiabeticFootIcon({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+      <path d="M9 12h6M12 9v6" />
+    </svg>
+  );
+}
+
 export function SpecialtySvg({ icon, className }: { icon: string; className?: string }) {
   switch (icon) {
     case "arthroscopy":
@@ -170,6 +188,8 @@ export function SpecialtySvg({ icon, className }: { icon: string; className?: st
       return <JointIcon className={className} />;
     case "sports":
       return <SportsIcon className={className} />;
+    case "diabetic-foot":
+      return <DiabeticFootIcon className={className} />;
     case "injection":
     case "syringe":
       return <SyringeIcon className={className} />;

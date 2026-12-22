@@ -10,7 +10,7 @@ import { LUXURY_EASE } from "./MotionPrimitives";
 
 export function PatientNavbar() {
   const pathname = usePathname();
-  const { clinicSettings, queueMetrics } = useClinic();
+  const { clinicSettings, queueMetrics, openRequestModal } = useClinic();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
@@ -32,7 +32,7 @@ export function PatientNavbar() {
       <div className="max-w-7xl mx-auto rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 shadow-[0_8px_32px_-12px_rgba(15,23,42,0.09)] px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
         <Link
           href="/"
-          className="flex items-center gap-3 group shrink-0"
+          className="flex items-center gap-3 group shrink-0 py-0.5"
           aria-label="العودة إلى أعلى الصفحة الرئيسية لعيادة د. عمار فلاح"
           onClick={() => {
             if (pathname === "/") {
@@ -40,16 +40,18 @@ export function PatientNavbar() {
             }
           }}
         >
-          <img
-            src="/images/logo.webp"
-            alt="Dr. Fellah Amar — Chirurgie orthopédique"
-            width={420}
-            height={195}
-            loading="eager"
-            decoding="async"
-            fetchPriority="high"
-            className="h-10 sm:h-12 w-auto object-contain transition-transform duration-300 group-hover:scale-[1.03]"
-          />
+          <span className="inline-flex items-center justify-center rounded-xl bg-white p-1 shrink-0">
+            <img
+              src="/images/logo.webp"
+              alt="Dr. Fellah Amar — Chirurgie orthopédique"
+              width={420}
+              height={195}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              className="block h-10 sm:h-11 w-auto max-w-[140px] sm:max-w-none object-contain transition-transform duration-300 group-hover:scale-[1.03]"
+            />
+          </span>
           <span className="hidden xl:flex flex-col border-r border-slate-200 pr-3">
             <strong className="font-heading text-sm font-bold leading-tight text-[#0F172A]">
               عيادة {clinicSettings.doctorName}
@@ -87,6 +89,25 @@ export function PatientNavbar() {
             <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
             {statusMeta.shortLabel}
           </span>
+
+          <button
+            type="button"
+            onClick={openRequestModal}
+            className="hidden sm:inline-flex items-center gap-1.5 bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-xl transition-colors shadow-sm min-h-[40px] cursor-pointer"
+          >
+            <svg
+              className="w-4 h-4 text-[#2DD4BF]"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" />
+              <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
+            </svg>
+            <span>طلب موعد</span>
+          </button>
 
           <a
             href={telHref}
@@ -164,6 +185,27 @@ export function PatientNavbar() {
                 {item.label}
               </Link>
             ))}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                openRequestModal();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#0F172A] text-white text-sm font-bold cursor-pointer"
+            >
+              <svg
+                className="w-4 h-4 text-[#2DD4BF]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                aria-hidden="true"
+              >
+                <rect x="3" y="4" width="18" height="18" rx="2" />
+                <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
+              </svg>
+              <span>طلب موعد (Demande de RDV)</span>
+            </button>
             <a
               href={telHref}
               className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#0D9488] text-white text-sm font-bold"
