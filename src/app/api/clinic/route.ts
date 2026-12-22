@@ -14,6 +14,7 @@ import {
   deleteExpenseInDb,
   deleteServiceInDb,
   deleteVisitInDb,
+  getAppointmentRequestsInDb,
   getClinicSettings,
   getDailyClosingsHistory,
   getDailyClosingSummary,
@@ -21,10 +22,12 @@ import {
   getMonthlyFinanceReport,
   getPatientDebtsInDb,
   getPatientsSummaryInDb,
+  getQueueDaysSummaryInDb,
   getServicesInDb,
   getSettledDebtsInDb,
   getTodayServerISO,
   getVisitsForDate,
+  isDayClosed,
   recordPaymentInDb,
   removeComparisonMonthInDb,
   reorderVisitInDb,
@@ -45,30 +48,53 @@ export const dynamic = "force-dynamic";
 
 const COOKIE_NAME = "ortho_staff_token";
 
-async function buildRoleScopedDashboardPayload(role: "doctor" | "secretary") {
+function sanitizeDateParam(raw: unknown, fallback: string): string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : fallback;
+}
+
+async function buildRoleScopedDashboardPayload(
+  role: "doctor" | "secretary",
+  queueDateParam?: string
+) {
   const today = getTodayServerISO();
+  const selectedQueueDate = sanitizeDateParam(queueDateParam, today);
   const [
     clinicSettings,
     queueMetrics,
     services,
     patients,
     todayVisits,
+    selectedQueueVisits,
+    selectedQueueIsClosed,
+    queueDaysSummary,
     debts,
     settledDebts,
     todayClosing,
+    appointmentRequests,
   ] = await Promise.all([
     getClinicSettings(),
     getLiveQueueMetrics(today),
     getServicesInDb(),
     getPatientsSummaryInDb(),
     getVisitsForDate(today),
+    selectedQueueDate === today
+      ? getVisitsForDate(today)
+      : getVisitsForDate(selectedQueueDate),
+    isDayClosed(selectedQueueDate),
+    getQueueDaysSummaryInDb(today),
     getPatientDebtsInDb(),
     getSettledDebtsInDb(),
     getDailyClosingSummary(today),
+    getAppointmentRequestsInDb(),
   ]);
 
   const base = {
     serverDate: today,
+    selectedQueueDate,
+    selectedQueueVisits,
+    selectedQueueIsClosed,
+    queueDaysSummary,
     clinicSettings,
     queueMetrics,
     services,
@@ -77,12 +103,15 @@ async function buildRoleScopedDashboardPayload(role: "doctor" | "secretary") {
     debts,
     settledDebts,
     todayClosing,
+    appointmentRequests,
   };
 
   if (role === "doctor") {
     const [dailyClosingsHistory, monthlyFinance] = await Promise.all([
       getDailyClosingsHistory(),
-      getMonthlyFinanceReport(today.slice(0, 7)),
+      clinicSettings.enableProfitTracking
+        ? getMonthlyFinanceReport(today.slice(0, 7))
+        : Promise.resolve(null),
     ]);
     return {
       ...base,
@@ -99,7 +128,7 @@ async function buildRoleScopedDashboardPayload(role: "doctor" | "secretary") {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   const jar = await cookies();
   const session = verifySessionToken(jar.get(COOKIE_NAME)?.value);
 
@@ -110,14 +139,16 @@ export async function GET() {
     );
   }
 
+  const { searchParams } = new URL(req.url);
+  const queueDateParam = searchParams.get("queueDate") ?? undefined;
+
   return NextResponse.json({
     ok: true,
-    ...(await buildRoleScopedDashboardPayload(session.role)),
+    ...(await buildRoleScopedDashboardPayload(session.role, queueDateParam)),
   });
 }
 
 const DOCTOR_ONLY_ACTIONS = new Set([
-  "callNextPatient",
   "closeDailyRegister",
   "upsertService",
   "deleteService",
@@ -131,7 +162,15 @@ const DOCTOR_ONLY_ACTIONS = new Set([
 
 const SECRETARY_ONLY_ACTIONS = new Set([
   "addVisit",
+  "callNextPatient",
+  "updateVisitStatus",
+  "reorderVisit",
+  "updateVisitServices",
+  "deleteVisit",
+  "archiveVisitFromQueue",
+  "clearFinishedFromQueue",
   "confirmCheckoutPayment",
+  "recordPayment",
   "addDebt",
   "updateDebtMeta",
 ]);
@@ -164,21 +203,7 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         ok: false,
-        error: "صلاحية مرفوضة: تسجيل المرضى وإدارة الديون محصورة في حساب السكرتيرة فقط.",
-      },
-      { status: 403 }
-    );
-  }
-
-  if (
-    action === "recordPayment" &&
-    body?.forceType === "debt_repayment" &&
-    session.role !== "secretary"
-  ) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "صلاحية مرفوضة: تسديد الديون محصور في حساب السكرتيرة فقط (حساب الطبيب للعرض فقط).",
+        error: "صلاحية مرفوضة: إدارة الطابور اليومي وتحصيل الدفعات والديون محصورة في حساب السكرتيرة فقط (حساب الطبيب للمراقبة فقط).",
       },
       { status: 403 }
     );
@@ -216,6 +241,7 @@ export async function POST(req: Request) {
               body?.patientAge !== ""
                 ? Number(body.patientAge)
                 : null,
+            visitDate: body?.visitDate ? String(body.visitDate) : undefined,
             visitTypeCode: body?.visitTypeCode
               ? String(body.visitTypeCode)
               : undefined,
@@ -297,7 +323,8 @@ export async function POST(req: Request) {
       }
 
       case "clearFinishedFromQueue": {
-        result = await clearFinishedFromQueueInDb(getTodayServerISO());
+        const targetDate = sanitizeDateParam(body?.date, getTodayServerISO());
+        result = await clearFinishedFromQueueInDb(targetDate);
         break;
       }
 
@@ -440,10 +467,14 @@ export async function POST(req: Request) {
         );
     }
 
+    const activeQueueDate = body?.queueDate
+      ? String(body.queueDate)
+      : undefined;
+
     return NextResponse.json({
       ok: true,
       result,
-      ...(await buildRoleScopedDashboardPayload(session.role)),
+      ...(await buildRoleScopedDashboardPayload(session.role, activeQueueDate)),
     });
   } catch (err) {
     if (err instanceof DayClosedError) {
