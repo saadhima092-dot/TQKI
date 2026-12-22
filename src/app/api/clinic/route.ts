@@ -28,14 +28,17 @@ import {
   getTodayServerISO,
   getVisitsForDate,
   isDayClosed,
+  listStaffAccountsInDb,
   recordPaymentInDb,
   removeComparisonMonthInDb,
   reorderVisitInDb,
   resetFinanceDataInDb,
   FinanceResetScope,
   setClinicStatusInDb,
+  signSessionToken,
   updateClinicSettingsInDb,
   updateDebtMetaInDb,
+  updateStaffCredentialsInDb,
   updateVisitServicesInDb,
   updateVisitStatusInDb,
   upsertServiceInDb,
@@ -107,24 +110,28 @@ async function buildRoleScopedDashboardPayload(
   };
 
   if (role === "doctor") {
-    const [dailyClosingsHistory, monthlyFinance] = await Promise.all([
-      getDailyClosingsHistory(),
-      clinicSettings.enableProfitTracking
-        ? getMonthlyFinanceReport(today.slice(0, 7))
-        : Promise.resolve(null),
-    ]);
+    const [dailyClosingsHistory, monthlyFinance, staffAccounts] =
+      await Promise.all([
+        getDailyClosingsHistory(),
+        clinicSettings.enableProfitTracking
+          ? getMonthlyFinanceReport(today.slice(0, 7))
+          : Promise.resolve(null),
+        listStaffAccountsInDb(),
+      ]);
     return {
       ...base,
       dailyClosingsHistory,
       monthlyFinance,
+      staffAccounts,
     };
   }
 
-  // Strictly omit expenses, monthly profit & past closings for secretary
+  // Strictly omit expenses, monthly profit, staff accounts & past closings for secretary
   return {
     ...base,
     dailyClosingsHistory: [],
     monthlyFinance: null,
+    staffAccounts: [],
   };
 }
 
@@ -153,6 +160,7 @@ const DOCTOR_ONLY_ACTIONS = new Set([
   "upsertService",
   "deleteService",
   "updateClinicSettings",
+  "updateStaffCredentials",
   "addExpense",
   "deleteExpense",
   "addComparisonMonth",
@@ -402,6 +410,43 @@ export async function POST(req: Request) {
       case "updateClinicSettings": {
         const settings = (body?.settings ?? {}) as Record<string, unknown>;
         result = await updateClinicSettingsInDb(settings);
+        break;
+      }
+
+      case "updateStaffCredentials": {
+        const targetRole =
+          body?.targetRole === "secretary" ? "secretary" : "doctor";
+        const newUsername = body?.newUsername
+          ? String(body.newUsername)
+          : undefined;
+        const newPassword = body?.newPassword
+          ? String(body.newPassword)
+          : undefined;
+        const newPin = body?.newPin ? String(body.newPin) : undefined;
+        const updatedAcc = await updateStaffCredentialsInDb({
+          role: targetRole,
+          newUsername,
+          newPassword,
+          newPin,
+        });
+        result = updatedAcc;
+        // Keep the doctor's active session cookie in sync if their own username changed
+        if (targetRole === "doctor" && updatedAcc.username !== session.username) {
+          const isHttps =
+            req.url.startsWith("https://") ||
+            req.headers.get("x-forwarded-proto") === "https";
+          jar.set(
+            COOKIE_NAME,
+            signSessionToken({ ...session, username: updatedAcc.username }),
+            {
+              httpOnly: true,
+              secure: isHttps,
+              sameSite: "lax",
+              path: "/",
+              maxAge: 60 * 60 * 24 * 7,
+            }
+          );
+        }
         break;
       }
 
