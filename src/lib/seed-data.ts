@@ -20,6 +20,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   currency: "دج",
   controlWindowDays: 15,
   avgMinutesPerVisit: 15,
+  enableProfitTracking: true,
 };
 
 export const FIXED_EXPENSE_CATEGORIES = [
@@ -168,12 +169,20 @@ export const SPECIALTIES = [
       "حقن علاجية معقمة داخل العيادة لتحفيز ترميم الأوتار والغضاريف وتقليل الالتهاب في حالات الخشونة والإصابات المزمنة.",
   },
   {
-    id: "sports-diabetic",
-    title: "علاج الإصابات الرياضية / علاج القدم السكري",
-    titleFr: "Traitement des affections sportives / Soin du pied diabétique",
+    id: "sports",
+    title: "علاج الإصابات الرياضية",
+    titleFr: "Traitement des affections sportives",
     icon: "sports" as const,
     details:
-      "رعاية متخصصة لإصابات الملاعب والأربطة والعضلات للرياضيين، ومتابعة طبية دقيقة وممنهجة للوقاية من مضاعفات القدم السكري.",
+      "رعاية متخصصة لإصابات الملاعب والأربطة والعضلات والأوتار للرياضيين مع برامج تأهيل ومتابعة دقيقة للعودة الآمنة للنشاط.",
+  },
+  {
+    id: "diabetic-foot",
+    title: "علاج القدم السكري",
+    titleFr: "Soin du pied diabétique",
+    icon: "diabetic-foot" as const,
+    details:
+      "متابعة طبية دقيقة وممنهجة لجروح والتهابات القدم السكري وتشوهات القدم للوقاية من المضاعفات والحفاظ على سلامة الحركة.",
   },
 ];
 

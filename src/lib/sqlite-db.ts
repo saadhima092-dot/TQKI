@@ -3,6 +3,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { createClient, type Client, type InValue, type Transaction } from "@libsql/client";
 import {
+  AppointmentRequestRecord,
+  AppointmentRequestStatus,
   ClinicSettings,
   ClinicStatus,
   DailyClosingRecord,
@@ -17,6 +19,7 @@ import {
   PatientSummary,
   PaymentRecord,
   PublicClinicPayload,
+  QueueDaysSummary,
   QueueLookupItem,
   QueueStatus,
   ServiceItem,
@@ -312,10 +315,20 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
     `CREATE TABLE IF NOT EXISTS clinic_settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
+      enable_profit_tracking INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS comparison_months (
       month_key TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS appointment_requests (
+      id TEXT PRIMARY KEY,
+      patient_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      preferred_date TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled', 'converted_to_queue')),
       created_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date)`,
@@ -323,6 +336,8 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date)`,
     `CREATE INDEX IF NOT EXISTS idx_payments_visit ON payments(visit_id)`,
     `CREATE INDEX IF NOT EXISTS idx_expenses_month ON expenses(month_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_appt_req_status ON appointment_requests(status)`,
+    `CREATE INDEX IF NOT EXISTS idx_appt_req_date ON appointment_requests(preferred_date)`,
   ];
 
   for (const stmt of ddlStatements) {
@@ -359,6 +374,17 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
   if (!serviceColNames.has("is_deleted")) {
     await client.execute(
       "ALTER TABLE services ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0"
+    );
+  }
+
+  const settingsCols = await qAll<{ name: string }>(
+    client,
+    "PRAGMA table_info(clinic_settings)"
+  );
+  const settingsColNames = new Set(settingsCols.map((c) => c.name));
+  if (!settingsColNames.has("enable_profit_tracking")) {
+    await client.execute(
+      "ALTER TABLE clinic_settings ADD COLUMN enable_profit_tracking INTEGER NOT NULL DEFAULT 1"
     );
   }
 
@@ -612,15 +638,27 @@ export async function authenticateUserInDb(
 // =========================================================================
 export async function getClinicSettings(): Promise<ClinicSettings> {
   const db = await ensureDb();
-  const row = await qGet<{ value_json: string }>(
+  const row = await qGet<{
+    value_json: string;
+    enable_profit_tracking: number | null;
+  }>(
     db,
-    "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+    "SELECT value_json, enable_profit_tracking FROM clinic_settings WHERE key = 'general'"
   );
   if (!row) return { ...DEFAULT_CLINIC_SETTINGS };
   try {
+    const parsed = JSON.parse(row.value_json) as Partial<ClinicSettings>;
+    const enableProfitTracking =
+      parsed.enableProfitTracking !== undefined
+        ? Boolean(parsed.enableProfitTracking)
+        : row.enable_profit_tracking !== null &&
+            row.enable_profit_tracking !== undefined
+          ? Number(row.enable_profit_tracking) !== 0
+          : true;
     return {
       ...DEFAULT_CLINIC_SETTINGS,
-      ...(JSON.parse(row.value_json) as Partial<ClinicSettings>),
+      ...parsed,
+      enableProfitTracking,
     };
   } catch {
     return { ...DEFAULT_CLINIC_SETTINGS };
@@ -635,8 +673,12 @@ export async function setClinicStatusInDb(
   const updated: ClinicSettings = { ...current, clinicStatus: status };
   await qRun(
     db,
-    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
-    [JSON.stringify(updated), new Date().toISOString()]
+    "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('general', ?, ?, ?)",
+    [
+      JSON.stringify(updated),
+      updated.enableProfitTracking ? 1 : 0,
+      new Date().toISOString(),
+    ]
   );
   return updated;
 }
@@ -646,9 +688,14 @@ export async function updateClinicSettingsInDb(
 ): Promise<ClinicSettings> {
   const db = await ensureDb();
   const current = await getClinicSettings();
+  const enableProfitTracking =
+    patch.enableProfitTracking !== undefined
+      ? Boolean(patch.enableProfitTracking)
+      : current.enableProfitTracking;
   const updated: ClinicSettings = {
     ...current,
     ...patch,
+    enableProfitTracking,
     controlWindowDays: Math.max(
       1,
       Math.min(60, Number(patch.controlWindowDays ?? current.controlWindowDays))
@@ -663,8 +710,12 @@ export async function updateClinicSettingsInDb(
   };
   await qRun(
     db,
-    "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('general', ?, ?)",
-    [JSON.stringify(updated), new Date().toISOString()]
+    "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('general', ?, ?, ?)",
+    [
+      JSON.stringify(updated),
+      updated.enableProfitTracking ? 1 : 0,
+      new Date().toISOString(),
+    ]
   );
   return updated;
 }
@@ -1159,6 +1210,7 @@ export async function addVisitInDb(
     patientName: string;
     patientPhone: string;
     patientAge?: number | null;
+    visitDate?: string;
     visitTypeCode?: string;
     acteIds?: string[];
     complaint?: string;
@@ -1171,6 +1223,10 @@ export async function addVisitInDb(
   actor: StaffSession
 ): Promise<VisitRecord> {
   const today = getTodayServerISO();
+  const targetDate =
+    input.visitDate && /^\d{4}-\d{2}-\d{2}$/.test(input.visitDate.trim())
+      ? input.visitDate.trim()
+      : today;
   const nowIso = new Date().toISOString();
   const isUrgent = Boolean(input.isUrgent) || input.visitTypeCode === "urgence";
   const isControl =
@@ -1187,7 +1243,7 @@ export async function addVisitInDb(
       : "بانتظار تحديد الطبيب";
 
   const visitId = await withWriteTx(async (tx) => {
-    await assertDayOpen(today, tx);
+    await assertDayOpen(targetDate, tx);
 
     let patientId = input.patientId?.trim() || "";
     if (patientId) {
@@ -1244,7 +1300,7 @@ export async function addVisitInDb(
     const qRow = await qGet<{ max_q: number; max_s: number }>(
       tx,
       "SELECT COALESCE(MAX(queue_number), 0) as max_q, COALESCE(MAX(sort_order), 0) as max_s FROM visits WHERE visit_date = ?",
-      [today]
+      [targetDate]
     );
     const queueNumber = Number(qRow?.max_q ?? 0) + 1;
     let sortOrder = Number(qRow?.max_s ?? 0) + 10;
@@ -1253,7 +1309,7 @@ export async function addVisitInDb(
       const minWaitRow = await qGet<{ min_s: number | null }>(
         tx,
         "SELECT MIN(sort_order) as min_s FROM visits WHERE visit_date = ? AND status = 'في الانتظار'",
-        [today]
+        [targetDate]
       );
       sortOrder =
         minWaitRow?.min_s !== null && minWaitRow?.min_s !== undefined
@@ -1276,7 +1332,7 @@ export async function addVisitInDb(
         queueNumber,
         sortOrder,
         patientId,
-        today,
+        targetDate,
         visitTypeCode,
         visitTypeName,
         isUrgent ? 1 : 0,
@@ -1291,8 +1347,49 @@ export async function addVisitInDb(
     return newVisitId;
   });
 
-  const visits = await getVisitsForDate(today);
+  const visits = await getVisitsForDate(targetDate);
   return visits.find((v) => v.id === visitId)!;
+}
+
+export async function getQueueDaysSummaryInDb(
+  today = getTodayServerISO()
+): Promise<QueueDaysSummary> {
+  const db = await ensureDb();
+  const [todayRow, upcomingRows] = await Promise.all([
+    qGet<{ cnt: number }>(
+      db,
+      `SELECT COUNT(*) as cnt
+       FROM visits
+       WHERE visit_date = ?
+         AND is_manual_debt = 0
+         AND hidden_from_queue = 0`,
+      [today]
+    ),
+    qAll<{ visit_date: string; cnt: number; waiting_cnt: number }>(
+      db,
+      `SELECT
+         visit_date,
+         COUNT(*) as cnt,
+         SUM(CASE WHEN status = 'في الانتظار' THEN 1 ELSE 0 END) as waiting_cnt
+       FROM visits
+       WHERE visit_date > ?
+         AND is_manual_debt = 0
+         AND hidden_from_queue = 0
+         AND status != 'ملغى'
+       GROUP BY visit_date
+       ORDER BY visit_date ASC`,
+      [today]
+    ),
+  ]);
+
+  return {
+    todayCount: Number(todayRow?.cnt ?? 0),
+    upcomingDays: upcomingRows.map((r) => ({
+      date: String(r.visit_date),
+      count: Number(r.cnt ?? 0),
+      waitingCount: Number(r.waiting_cnt ?? 0),
+    })),
+  };
 }
 
 export async function updateVisitStatusInDb(
@@ -2651,4 +2748,262 @@ export async function getMonthlyFinanceReport(
     })),
     monthlySeries,
   };
+}
+
+// =========================================================================
+// Hybrid Appointment Requests (Demande de RDV)
+// =========================================================================
+function mapAppointmentRequestRow(r: {
+  id: string;
+  patient_name: string;
+  phone: string;
+  preferred_date: string;
+  notes: string;
+  status: string;
+  created_at: string;
+}): AppointmentRequestRecord {
+  const status: AppointmentRequestStatus =
+    r.status === "confirmed" ||
+    r.status === "cancelled" ||
+    r.status === "converted_to_queue"
+      ? r.status
+      : "pending";
+  return {
+    id: String(r.id),
+    patientName: String(r.patient_name),
+    phone: String(r.phone),
+    preferredDate: String(r.preferred_date),
+    notes: String(r.notes ?? ""),
+    status,
+    createdAt: String(r.created_at),
+  };
+}
+
+export async function getAppointmentRequestsInDb(): Promise<
+  AppointmentRequestRecord[]
+> {
+  const db = await ensureDb();
+  const rows = await qAll<{
+    id: string;
+    patient_name: string;
+    phone: string;
+    preferred_date: string;
+    notes: string;
+    status: string;
+    created_at: string;
+  }>(
+    db,
+    `SELECT id, patient_name, phone, preferred_date, notes, status, created_at
+     FROM appointment_requests
+     ORDER BY
+       CASE status
+         WHEN 'pending' THEN 0
+         WHEN 'confirmed' THEN 1
+         WHEN 'converted_to_queue' THEN 2
+         ELSE 3
+       END ASC,
+       created_at DESC`
+  );
+  return rows.map(mapAppointmentRequestRow);
+}
+
+export async function createAppointmentRequestInDb(input: {
+  patientName: string;
+  phone: string;
+  preferredDate: string;
+  notes?: string;
+}): Promise<AppointmentRequestRecord> {
+  const patientName = input.patientName.trim();
+  const phone = input.phone.trim();
+  const preferredDate = input.preferredDate.trim();
+  const notes = (input.notes ?? "").trim();
+
+  if (!patientName || patientName.length < 2) {
+    throw new Error("يرجى إدخال الاسم الكامل.");
+  }
+  if (!phone || normalizePhoneDigits(phone).length < 6) {
+    throw new Error("يرجى إدخال رقم هاتف صحيح.");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(preferredDate)) {
+    throw new Error("يرجى اختيار اليوم المفضل للموعد.");
+  }
+
+  const db = await ensureDb();
+  const id = `rdv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const nowIso = new Date().toISOString();
+
+  await qRun(
+    db,
+    `INSERT INTO appointment_requests (
+      id, patient_name, phone, preferred_date, notes, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+    [id, patientName, phone, preferredDate, notes, nowIso]
+  );
+
+  return {
+    id,
+    patientName,
+    phone,
+    preferredDate,
+    notes,
+    status: "pending",
+    createdAt: nowIso,
+  };
+}
+
+export async function updateAppointmentRequestStatusInDb(
+  id: string,
+  status: "pending" | "confirmed" | "cancelled"
+): Promise<AppointmentRequestRecord> {
+  const db = await ensureDb();
+  const existing = await qGet<{ id: string }>(
+    db,
+    "SELECT id FROM appointment_requests WHERE id = ?",
+    [id]
+  );
+  if (!existing) {
+    throw new Error("طلب الموعد غير موجود.");
+  }
+  await qRun(
+    db,
+    "UPDATE appointment_requests SET status = ? WHERE id = ?",
+    [status, id]
+  );
+  const updated = await qGet<{
+    id: string;
+    patient_name: string;
+    phone: string;
+    preferred_date: string;
+    notes: string;
+    status: string;
+    created_at: string;
+  }>(
+    db,
+    "SELECT id, patient_name, phone, preferred_date, notes, status, created_at FROM appointment_requests WHERE id = ?",
+    [id]
+  );
+  return mapAppointmentRequestRow(updated!);
+}
+
+export async function deleteAppointmentRequestInDb(id: string): Promise<void> {
+  const db = await ensureDb();
+  await qRun(db, "DELETE FROM appointment_requests WHERE id = ?", [id]);
+}
+
+export async function convertAppointmentRequestToQueueInDb(
+  id: string,
+  actor: StaffSession
+): Promise<{
+  request: AppointmentRequestRecord;
+  visitId: string;
+  visitDate: string;
+  queueNumber: number;
+}> {
+  const today = getTodayServerISO();
+  const nowIso = new Date().toISOString();
+
+  return await withWriteTx(async (tx) => {
+    const reqRow = await qGet<{
+      id: string;
+      patient_name: string;
+      phone: string;
+      preferred_date: string;
+      notes: string;
+      status: string;
+      created_at: string;
+    }>(
+      tx,
+      "SELECT id, patient_name, phone, preferred_date, notes, status, created_at FROM appointment_requests WHERE id = ?",
+      [id]
+    );
+    if (!reqRow) {
+      throw new Error("طلب الموعد غير موجود.");
+    }
+    if (reqRow.status === "converted_to_queue") {
+      throw new Error("تم إدخال هذا الطلب مسبقاً إلى الطابور.");
+    }
+
+    // Use the patient's preferred_date so future appointments go to their own day's queue!
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(reqRow.preferred_date.trim())
+      ? reqRow.preferred_date.trim()
+      : today;
+
+    await assertDayOpen(targetDate, tx);
+
+    // Match existing patient by phone or create a new record
+    let patientId = "";
+    const normPhone = normalizePhoneDigits(reqRow.phone);
+    if (normPhone.length >= 6) {
+      const allPats = await qAll<{ id: string; phone: string }>(
+        tx,
+        "SELECT id, phone FROM patients"
+      );
+      const found = allPats.find(
+        (p) => normalizePhoneDigits(String(p.phone)) === normPhone
+      );
+      if (found) patientId = String(found.id);
+    }
+
+    if (!patientId) {
+      patientId = `pat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      await qRun(
+        tx,
+        "INSERT INTO patients (id, full_name, phone, age, notes, created_at, updated_at) VALUES (?, ?, ?, NULL, '', ?, ?)",
+        [patientId, reqRow.patient_name.trim(), reqRow.phone.trim(), nowIso, nowIso]
+      );
+    } else {
+      await qRun(
+        tx,
+        "UPDATE patients SET full_name = ?, phone = ?, updated_at = ? WHERE id = ?",
+        [reqRow.patient_name.trim(), reqRow.phone.trim(), nowIso, patientId]
+      );
+    }
+
+    // Independent queue numbering per visit_date (starts at #1 for every day)
+    const qRow = await qGet<{ max_q: number; max_s: number }>(
+      tx,
+      "SELECT COALESCE(MAX(queue_number), 0) as max_q, COALESCE(MAX(sort_order), 0) as max_s FROM visits WHERE visit_date = ?",
+      [targetDate]
+    );
+    const queueNumber = Number(qRow?.max_q ?? 0) + 1;
+    const sortOrder = Number(qRow?.max_s ?? 0) + 10;
+    const visitId = `vis-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+
+    await qRun(
+      tx,
+      `INSERT INTO visits (
+        id, queue_number, sort_order, patient_id, visit_date,
+        visit_type_code, visit_type_name, status, is_urgent, is_control,
+        complaint, base_price, actes_total, total_amount, paid_amount, debt_amount,
+        is_manual_debt, recorded_by, hidden_from_queue, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'pending', 'بانتظار تحديد الطبيب', 'في الانتظار', 0, 0, ?, 0, 0, 0, 0, 0, 0, ?, 0, ?, ?)`,
+      [
+        visitId,
+        queueNumber,
+        sortOrder,
+        patientId,
+        targetDate,
+        (reqRow.notes ?? "").trim(),
+        actor.displayName,
+        nowIso,
+        nowIso,
+      ]
+    );
+
+    await qRun(
+      tx,
+      "UPDATE appointment_requests SET status = 'converted_to_queue' WHERE id = ?",
+      [id]
+    );
+
+    return {
+      request: mapAppointmentRequestRow({
+        ...reqRow,
+        status: "converted_to_queue",
+      }),
+      visitId,
+      visitDate: targetDate,
+      queueNumber,
+    };
+  });
 }

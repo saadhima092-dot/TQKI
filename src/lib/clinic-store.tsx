@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import {
+  AppointmentRequestRecord,
   ClinicSettings,
   ClinicStatus,
   DailyClosingRecord,
@@ -19,15 +20,21 @@ import {
   PatientDebtGroup,
   PatientSummary,
   PublicClinicPayload,
+  QueueDaysSummary,
   QueueStatus,
   ServiceItem,
   StaffSession,
   VisitRecord,
 } from "./types";
 import { DEFAULT_CLINIC_SETTINGS, SSR_STATIC_DATE } from "./seed-data";
+import { AppointmentRequestModal } from "@/components/AppointmentRequestModal";
 
 export interface DashboardPayload {
   serverDate: string;
+  selectedQueueDate: string;
+  selectedQueueVisits: VisitRecord[];
+  selectedQueueIsClosed: boolean;
+  queueDaysSummary: QueueDaysSummary;
   clinicSettings: ClinicSettings;
   queueMetrics: LiveQueueMetrics;
   services: ServiceItem[];
@@ -38,6 +45,7 @@ export interface DashboardPayload {
   todayClosing: DailyClosingSummary;
   dailyClosingsHistory: DailyClosingRecord[];
   monthlyFinance: MonthlyFinanceReport | null;
+  appointmentRequests: AppointmentRequestRecord[];
 }
 
 interface ClinicContextValue {
@@ -49,7 +57,9 @@ interface ClinicContextValue {
   dashboard: DashboardPayload | null;
   dashboardLoading: boolean;
   refreshPublic: () => Promise<void>;
-  refreshDashboard: () => Promise<void>;
+  refreshDashboard: (queueDate?: string) => Promise<void>;
+  selectedQueueDate: string;
+  selectQueueDate: (date: string) => Promise<void>;
   signInStaff: (input: {
     mode: "password" | "pin";
     username: string;
@@ -68,6 +78,7 @@ interface ClinicContextValue {
     patientName: string;
     patientPhone: string;
     patientAge?: number | null;
+    visitDate?: string;
     visitTypeCode?: string;
     acteIds?: string[];
     complaint?: string;
@@ -76,7 +87,7 @@ interface ClinicContextValue {
     isUrgent?: boolean;
     isControl?: boolean;
     paymentNote?: string;
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; error?: string; result?: unknown }>;
   confirmCheckoutPayment: (input: {
     visitId: string;
     paidNow: number;
@@ -104,7 +115,7 @@ interface ClinicContextValue {
   archiveVisitFromQueue: (
     visitId: string
   ) => Promise<{ ok: boolean; error?: string }>;
-  clearFinishedFromQueue: () => Promise<{
+  clearFinishedFromQueue: (date?: string) => Promise<{
     ok: boolean;
     error?: string;
     result?: unknown;
@@ -176,6 +187,22 @@ interface ClinicContextValue {
       | "chart_all";
     monthKey: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  isRequestModalOpen: boolean;
+  openRequestModal: () => void;
+  closeRequestModal: () => void;
+  submitAppointmentRequest: (input: {
+    patientName: string;
+    phone: string;
+    preferredDate: string;
+    notes?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateAppointmentRequest: (
+    id: string,
+    action: "confirm" | "cancel" | "restore" | "convert_to_queue"
+  ) => Promise<{ ok: boolean; error?: string; result?: unknown }>;
+  deleteAppointmentRequest: (
+    id: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const DEFAULT_QUEUE_METRICS: LiveQueueMetrics = {
@@ -202,6 +229,11 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [selectedQueueDate, setSelectedQueueDate] = useState("");
+  const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
+
+  const openRequestModal = useCallback(() => setIsRequestModalOpen(true), []);
+  const closeRequestModal = useCallback(() => setIsRequestModalOpen(false), []);
 
   const applyPublicPayload = useCallback((data: PublicClinicPayload) => {
     setClinicSettings(data.clinicSettings);
@@ -228,23 +260,39 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [applyPublicPayload]);
 
-  const refreshDashboard = useCallback(async () => {
-    setDashboardLoading(true);
-    try {
-      const res = await fetch("/api/clinic", { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as DashboardPayload & { ok: boolean };
-        applyDashboardPayload(json);
-      } else if (res.status === 401) {
-        setStaffSession(null);
-        setDashboard(null);
+  const refreshDashboard = useCallback(
+    async (queueDateOverride?: string) => {
+      setDashboardLoading(true);
+      try {
+        const qDate = queueDateOverride ?? (selectedQueueDate || "");
+        const url =
+          qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate)
+            ? `/api/clinic?queueDate=${encodeURIComponent(qDate)}`
+            : "/api/clinic";
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok) {
+          const json = (await res.json()) as DashboardPayload & { ok: boolean };
+          applyDashboardPayload(json);
+        } else if (res.status === 401) {
+          setStaffSession(null);
+          setDashboard(null);
+        }
+      } catch {
+        // ignore transient error
+      } finally {
+        setDashboardLoading(false);
       }
-    } catch {
-      // ignore transient error
-    } finally {
-      setDashboardLoading(false);
-    }
-  }, [applyDashboardPayload]);
+    },
+    [applyDashboardPayload, selectedQueueDate]
+  );
+
+  const selectQueueDate = useCallback(
+    async (date: string) => {
+      setSelectedQueueDate(date);
+      await refreshDashboard(date);
+    },
+    [refreshDashboard]
+  );
 
   useEffect(() => {
     let active = true;
@@ -346,7 +394,10 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch("/api/clinic", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            ...(selectedQueueDate ? { queueDate: selectedQueueDate } : {}),
+            ...body,
+          }),
         });
         const json = (await res.json()) as DashboardPayload & {
           ok: boolean;
@@ -365,7 +416,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: "تعذر الاتصال بالخادم." };
       }
     },
-    [applyDashboardPayload]
+    [applyDashboardPayload, selectedQueueDate]
   );
 
   const setClinicStatus = useCallback(
@@ -379,6 +430,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       patientName: string;
       patientPhone: string;
       patientAge?: number | null;
+      visitDate?: string;
       visitTypeCode?: string;
       acteIds?: string[];
       complaint?: string;
@@ -441,7 +493,8 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearFinishedFromQueue = useCallback(
-    () => mutateClinic({ action: "clearFinishedFromQueue" }),
+    (date?: string) =>
+      mutateClinic({ action: "clearFinishedFromQueue", ...(date ? { date } : {}) }),
     [mutateClinic]
   );
 
@@ -547,6 +600,97 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     [mutateClinic]
   );
 
+  const submitAppointmentRequest = useCallback(
+    async (input: {
+      patientName: string;
+      phone: string;
+      preferredDate: string;
+      notes?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch("/api/appointment-requests", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const json = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !json.ok) {
+          return {
+            ok: false,
+            error: json.error ?? "تعذر إرسال طلب الموعد.",
+          };
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "تعذر الاتصال بالخادم، حاول مجدداً." };
+      }
+    },
+    []
+  );
+
+  const updateAppointmentRequest = useCallback(
+    async (
+      id: string,
+      action: "confirm" | "cancel" | "restore" | "convert_to_queue"
+    ): Promise<{ ok: boolean; error?: string; result?: unknown }> => {
+      try {
+        const res = await fetch("/api/appointment-requests", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, action }),
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          result?: unknown;
+          requests?: AppointmentRequestRecord[];
+        };
+        if (!res.ok || !json.ok) {
+          return { ok: false, error: json.error ?? "تعذر تحديث الطلب." };
+        }
+        if (action === "convert_to_queue") {
+          await refreshDashboard();
+        } else if (json.requests) {
+          setDashboard((prev) =>
+            prev ? { ...prev, appointmentRequests: json.requests! } : prev
+          );
+        }
+        return { ok: true, result: json.result };
+      } catch {
+        return { ok: false, error: "تعذر الاتصال بالخادم." };
+      }
+    },
+    [refreshDashboard]
+  );
+
+  const deleteAppointmentRequest = useCallback(
+    async (id: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch(
+          `/api/appointment-requests?id=${encodeURIComponent(id)}`,
+          { method: "DELETE" }
+        );
+        const json = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          requests?: AppointmentRequestRecord[];
+        };
+        if (!res.ok || !json.ok) {
+          return { ok: false, error: json.error ?? "تعذر حذف الطلب." };
+        }
+        if (json.requests) {
+          setDashboard((prev) =>
+            prev ? { ...prev, appointmentRequests: json.requests! } : prev
+          );
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "تعذر الاتصال بالخادم." };
+      }
+    },
+    []
+  );
+
   return (
     <ClinicContext.Provider
       value={{
@@ -559,6 +703,8 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         dashboardLoading,
         refreshPublic,
         refreshDashboard,
+        selectedQueueDate,
+        selectQueueDate,
         signInStaff,
         signOutStaff,
         mutateClinic,
@@ -584,9 +730,16 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         addComparisonMonth,
         removeComparisonMonth,
         resetFinanceData,
+        isRequestModalOpen,
+        openRequestModal,
+        closeRequestModal,
+        submitAppointmentRequest,
+        updateAppointmentRequest,
+        deleteAppointmentRequest,
       }}
     >
       {children}
+      <AppointmentRequestModal />
     </ClinicContext.Provider>
   );
 }

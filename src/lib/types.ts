@@ -206,6 +206,34 @@ export interface ClinicSettings {
   currency: string;
   controlWindowDays: number;
   avgMinutesPerVisit: number;
+  enableProfitTracking: boolean;
+}
+
+export type AppointmentRequestStatus =
+  | "pending"
+  | "confirmed"
+  | "cancelled"
+  | "converted_to_queue";
+
+export interface AppointmentRequestRecord {
+  id: string;
+  patientName: string;
+  phone: string;
+  preferredDate: string;
+  notes: string;
+  status: AppointmentRequestStatus;
+  createdAt: string;
+}
+
+export interface QueueDayChip {
+  date: string;
+  count: number;
+  waitingCount: number;
+}
+
+export interface QueueDaysSummary {
+  todayCount: number;
+  upcomingDays: QueueDayChip[];
 }
 
 export interface LiveQueueMetrics {
