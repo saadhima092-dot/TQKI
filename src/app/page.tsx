@@ -37,7 +37,7 @@ const Ortho3DStage = dynamic(
 );
 
 export default function PatientPortalHomePage() {
-  const { queueMetrics, clinicSettings } = useClinic();
+  const { queueMetrics, clinicSettings, openRequestModal } = useClinic();
   const [activeSpecialtyId, setActiveSpecialtyId] = useState<string>(
     SPECIALTIES[0].id
   );
@@ -54,7 +54,7 @@ export default function PatientPortalHomePage() {
   )}`;
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col pb-20 md:pb-0">
       <PatientNavbar />
 
       <main className="flex-1">
@@ -107,15 +107,36 @@ export default function PatientPortalHomePage() {
                 الرياضية وعلاج القدم السكري — مع متابعة مباشرة لدور الفحص.
               </p>
 
-              {/* WhatsApp + Live Queue Tracker CTAs */}
-              <div className="flex flex-wrap items-center gap-3.5 pt-1 max-w-xl">
+              {/* Appointment Request + WhatsApp + Live Queue Tracker CTAs */}
+              <div className="flex flex-wrap items-center gap-3 pt-1 max-w-2xl">
+                <motion.button
+                  type="button"
+                  whileHover={{ y: -2 }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={openRequestModal}
+                  className="inline-flex items-center justify-center gap-2.5 bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-base font-bold px-6 py-4 rounded-2xl transition-colors min-h-[54px] shadow-[0_12px_24px_-8px_rgba(13,148,136,0.42)] cursor-pointer"
+                >
+                  <svg
+                    className="w-5 h-5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="4" width="18" height="18" rx="2" />
+                    <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
+                  </svg>
+                  <span>طلب موعد</span>
+                </motion.button>
+
                 <motion.a
                   whileHover={{ y: -2 }}
                   whileTap={{ scale: 0.98 }}
                   href={whatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-base font-bold px-7 py-4 rounded-2xl transition-colors min-h-[54px] shadow-[0_12px_24px_-8px_rgba(22,163,74,0.38)]"
+                  className="inline-flex items-center justify-center gap-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-base font-bold px-6 py-4 rounded-2xl transition-colors min-h-[54px] shadow-[0_12px_24px_-8px_rgba(22,163,74,0.38)]"
                 >
                   <svg
                     className="w-5 h-5"
@@ -137,40 +158,51 @@ export default function PatientPortalHomePage() {
                 <motion.div whileHover={{ y: -2 }} whileTap={{ scale: 0.98 }}>
                   <Link
                     href="/my-appointments"
-                    className="inline-flex items-center justify-center gap-2 glass-card hover:bg-white text-[#0F172A] font-heading text-base font-bold px-7 py-4 rounded-2xl transition-colors min-h-[54px]"
+                    className="inline-flex items-center justify-center gap-2 glass-card hover:bg-white text-[#0F172A] font-heading text-base font-bold px-6 py-4 rounded-2xl transition-colors min-h-[54px]"
                   >
                     <span>تتبع دورك الآن</span>
                   </Link>
                 </motion.div>
               </div>
 
-              {/* Live Queue Telemetry Strip bound to SQLite */}
-              <div className="grid grid-cols-3 gap-3 pt-2 max-w-xl">
+              {/* Live Queue Telemetry Strip bound strictly to TODAY */}
+              <div className="grid grid-cols-3 gap-3 pt-2 max-w-2xl">
                 <div className="glass-card rounded-2xl p-3.5">
                   <span className="text-[11px] sm:text-xs text-[#475569] block">
                     غرفة الفحص الآن
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0D9488] tabular-nums">
+                  <strong className="font-heading text-2xl font-extrabold text-[#0D9488] tabular-nums block">
                     {queueMetrics.currentExamQueueNumber
                       ? `#${queueMetrics.currentExamQueueNumber}`
                       : "متاح"}
                   </strong>
+                  <span className="text-[10px] text-[#64748B] block mt-0.5 tabular-nums">
+                    في الانتظار: {queueMetrics.waitingCount}
+                  </span>
                 </div>
                 <div className="glass-card rounded-2xl p-3.5">
                   <span className="text-[11px] sm:text-xs text-[#475569] block">
-                    المسجلون اليوم
+                    تم فحصهم اليوم
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums">
-                    {queueMetrics.todayTotalRegistered}
+                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block">
+                    {queueMetrics.completedCount}
                   </strong>
+                  <span className="text-[10px] text-[#64748B] block mt-0.5 tabular-nums">
+                    إجمالي المسجلين: {queueMetrics.todayTotalRegistered}
+                  </span>
                 </div>
                 <div className="glass-card rounded-2xl p-3.5">
                   <span className="text-[11px] sm:text-xs text-[#475569] block">
                     الانتظار التقديري
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums">
+                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block">
                     {queueMetrics.estimatedWaitMinutes} د
                   </strong>
+                  <span className="text-[10px] text-[#64748B] block mt-0.5">
+                    {queueMetrics.waitingCount === 0
+                      ? "لا يوجد انتظار حالياً"
+                      : `لـ ${queueMetrics.waitingCount} منتظر`}
+                  </span>
                 </div>
               </div>
             </motion.div>
@@ -269,14 +301,18 @@ export default function PatientPortalHomePage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4">
                     <span className="text-xs text-[#475569] block">
-                      المسجلون اليوم
+                      في الانتظار الآن
                     </span>
                     <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block mt-1">
-                      {queueMetrics.todayTotalRegistered}{" "}
+                      {queueMetrics.waitingCount}{" "}
                       <span className="text-sm font-normal text-[#475569]">
-                        مريضاً
+                        مريض
                       </span>
                     </strong>
+                    <span className="text-[11px] text-[#0F766E] font-bold block mt-1 tabular-nums">
+                      تم فحص {queueMetrics.completedCount} من أصل{" "}
+                      {queueMetrics.todayTotalRegistered} مسجّل اليوم
+                    </span>
                   </div>
 
                   <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4">
@@ -289,6 +325,11 @@ export default function PatientPortalHomePage() {
                         دقيقة
                       </span>
                     </strong>
+                    <span className="text-[11px] text-[#64748B] block mt-1">
+                      {queueMetrics.waitingCount === 0
+                        ? "الدخول متاح دون انتظار"
+                        : "حسب عدد المنتظرين اليوم"}
+                    </span>
                   </div>
                 </div>
 
@@ -301,12 +342,11 @@ export default function PatientPortalHomePage() {
                 </Link>
               </FadeSlideCard>
 
-              {/* Specialties Bento Matrix (8 cols) — 7 official bilingual cards without booking buttons */}
+              {/* Specialties Bento Matrix (8 cols) — 8 balanced bilingual cards (4x2) */}
               <FadeSlideCard className="lg:col-span-8 flex flex-col justify-between gap-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {SPECIALTIES.map((spec, idx) => {
+                  {SPECIALTIES.map((spec) => {
                     const isSelected = spec.id === activeSpecialtyId;
-                    const isFullSpan = idx === 6;
                     return (
                       <motion.button
                         key={spec.id}
@@ -315,9 +355,7 @@ export default function PatientPortalHomePage() {
                         whileTap={{ scale: 0.98 }}
                         onClick={() => setActiveSpecialtyId(spec.id)}
                         aria-pressed={isSelected}
-                        className={`text-right rounded-3xl p-5 border transition-all flex items-start gap-4 cursor-pointer ${
-                          isFullSpan ? "sm:col-span-2" : ""
-                        } ${
+                        className={`text-right rounded-3xl p-5 border transition-all flex items-start gap-4 cursor-pointer h-full ${
                           isSelected
                             ? "bg-[#0F172A] text-white border-[#0F172A] shadow-lg"
                             : "glass-card text-[#0F172A] hover:border-[#0D9488]"
@@ -370,6 +408,74 @@ export default function PatientPortalHomePage() {
                 </div>
               </FadeSlideCard>
             </StaggerContainer>
+
+            {/* What to Bring Strip */}
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.2 }}
+              transition={{ duration: 0.45, ease: LUXURY_EASE }}
+              className="glass-card-strong rounded-3xl p-5 sm:p-6 border border-slate-200/80"
+            >
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
+                <h3 className="font-heading text-lg sm:text-xl font-extrabold text-[#0F172A]">
+                  ماذا تحضر معك يوم الفحص؟
+                </h3>
+                <span className="text-xs font-semibold text-[#475569]">
+                  لضمان تشخيص دقيق وأسرع أثناء المعاينة
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                <div className="flex items-start gap-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-4">
+                  <span className="w-10 h-10 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <path d="M9 12h6M12 9v6" strokeLinecap="round" />
+                    </svg>
+                  </span>
+                  <div>
+                    <strong className="font-heading text-sm font-bold text-[#0F172A] block">
+                      صور الأشعة والتحاليل السابقة
+                    </strong>
+                    <span className="text-xs text-[#64748B]">
+                      أشعة سينية (X-Ray)، رنين (IRM)، أو تحاليل حديثة
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-4">
+                  <span className="w-10 h-10 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z" />
+                      <path d="m8.5 8.5 7 7" />
+                    </svg>
+                  </span>
+                  <div>
+                    <strong className="font-heading text-sm font-bold text-[#0F172A] block">
+                      قائمة الأدوية الحالية
+                    </strong>
+                    <span className="text-xs text-[#64748B]">
+                      أسماء الأدوية أو العلاجات المزمنة التي تتناولها حالياً
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-4">
+                  <span className="w-10 h-10 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                      <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" strokeLinecap="round" />
+                    </svg>
+                  </span>
+                  <div>
+                    <strong className="font-heading text-sm font-bold text-[#0F172A] block">
+                      أي تقارير طبية أو وصفات سابقة
+                    </strong>
+                    <span className="text-xs text-[#64748B]">
+                      تقارير العمليات الجراحية أو المتابعة السابقة إن وُجدت
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
           </div>
         </section>
 
@@ -460,32 +566,43 @@ export default function PatientPortalHomePage() {
                     </p>
                   </div>
 
-                  {/* Specialties Quick List */}
-                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-5 space-y-3">
-                    <h3 className="font-heading text-xl font-bold text-[#0F172A]">
-                      التخصصات التي تقوم بها العيادة
-                    </h3>
-                    <ul className="space-y-2.5 text-sm sm:text-base font-semibold text-[#334155]">
-                      {SPECIALTIES.map((sp) => (
-                        <li key={sp.id} className="flex items-start gap-2.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full bg-[#0D9488] shrink-0 mt-2"
-                            aria-hidden="true"
+                  {/* Clinic Address Card + Google Maps CTA (replaces duplicate specialties list) */}
+                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-5 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <span className="w-11 h-11 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0 mt-0.5">
+                        <svg
+                          className="w-5 h-5"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0Z"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
                           />
-                          <div>
-                            <span className="block text-[#0F172A]">
-                              {sp.title}
-                            </span>
-                            <span
-                              dir="ltr"
-                              className="block text-[11px] font-medium text-[#0F766E] text-right"
-                            >
-                              {sp.titleFr}
-                            </span>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
+                          <circle cx="12" cy="10" r="3" />
+                        </svg>
+                      </span>
+                      <div>
+                        <h3 className="font-heading text-xl font-bold text-[#0F172A]">
+                          عنوان العيادة
+                        </h3>
+                        <p className="text-base font-bold text-[#334155] leading-relaxed mt-1">
+                          {clinicSettings.address}
+                        </p>
+                      </div>
+                    </div>
+                    <a
+                      href={clinicSettings.googleMapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#0D9488] text-white font-heading text-sm sm:text-base font-bold px-5 py-3.5 rounded-2xl transition-colors shadow-sm"
+                    >
+                      <span>فتح الاتجاهات في Google Maps ↗</span>
+                    </a>
                   </div>
                 </div>
 
@@ -530,7 +647,7 @@ export default function PatientPortalHomePage() {
             <Link
               href="/"
               onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-              className="bg-white rounded-2xl p-2 shadow-sm inline-flex items-center justify-center shrink-0"
+              className="bg-white rounded-2xl p-2.5 shadow-sm inline-flex items-center justify-center shrink-0"
               aria-label="العودة إلى أعلى الصفحة"
             >
               <img
@@ -540,7 +657,7 @@ export default function PatientPortalHomePage() {
                 height={195}
                 loading="lazy"
                 decoding="async"
-                className="h-14 w-auto object-contain"
+                className="block h-14 w-auto max-w-[180px] object-contain"
               />
             </Link>
             <div className="space-y-1">
@@ -581,6 +698,77 @@ export default function PatientPortalHomePage() {
           </div>
         </div>
       </footer>
+
+      {/* Sticky Bottom Action Bar (Mobile Only) */}
+      <nav
+        aria-label="إجراءات سريعة للهاتف"
+        className="no-print md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl border-t border-slate-200 shadow-[0_-8px_28px_-12px_rgba(15,23,42,0.18)] px-3 py-2.5"
+      >
+        <div className="grid grid-cols-3 gap-2 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={openRequestModal}
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#0F172A] text-white py-2 px-2 text-xs font-extrabold cursor-pointer active:scale-95 transition-transform"
+          >
+            <svg
+              className="w-4 h-4 text-[#5EEAD4]"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" />
+              <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
+            </svg>
+            <span>طلب موعد</span>
+          </button>
+
+          <a
+            href={whatsappHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#16A34A] text-white py-2 px-2 text-xs font-extrabold active:scale-95 transition-transform"
+          >
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              aria-hidden="true"
+            >
+              <path
+                d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>واتساب</span>
+          </a>
+
+          <a
+            href={telHref}
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#0D9488] text-white py-2 px-2 text-xs font-extrabold active:scale-95 transition-transform"
+          >
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              aria-hidden="true"
+            >
+              <path
+                d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>اتصال</span>
+          </a>
+        </div>
+      </nav>
     </div>
   );
 }
