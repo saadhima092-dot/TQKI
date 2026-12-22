@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useClinic } from "@/lib/clinic-store";
 import { formatMoneyDZD } from "@/lib/seed-data";
-import { ClinicSettings, ServiceItem } from "@/lib/types";
+import { ClinicSettings, ServiceItem, StaffRole } from "@/lib/types";
 
 function TrashIcon({ className = "w-3.5 h-3.5" }: { className?: string }) {
   return (
@@ -33,9 +33,11 @@ export function ServicesAndSettingsTab() {
     upsertService,
     deleteService,
     updateClinicSettings,
+    updateStaffCredentials,
   } = useClinic();
   const currency = clinicSettings.currency || "دج";
   const services = dashboard?.services ?? [];
+  const staffAccounts = dashboard?.staffAccounts ?? [];
 
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
@@ -55,6 +57,48 @@ export function ServicesAndSettingsTab() {
     null
   );
   const [deletingBusy, setDeletingBusy] = useState(false);
+
+  // Security & Credentials Management State (Doctor Only — never prefills passwords/PINs!)
+  const [credRole, setCredRole] = useState<StaffRole>("doctor");
+  const [credUsername, setCredUsername] = useState("");
+  const [credNewPassword, setCredNewPassword] = useState("");
+  const [credNewPin, setCredNewPin] = useState("");
+  const [savingCreds, setSavingCreds] = useState(false);
+
+  useEffect(() => {
+    const matched = staffAccounts.find((a) => a.role === credRole);
+    setCredUsername(matched?.username ?? "");
+    setCredNewPassword("");
+    setCredNewPin("");
+  }, [credRole, staffAccounts]);
+
+  const handleSaveCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credUsername.trim() && !credNewPassword && !credNewPin.trim()) {
+      showToast("err", "يرجى إدخال اسم مستخدم أو كلمة مرور أو رمز PIN جديد.");
+      return;
+    }
+    setSavingCreds(true);
+    const res = await updateStaffCredentials({
+      targetRole: credRole,
+      newUsername: credUsername.trim() || undefined,
+      newPassword: credNewPassword || undefined,
+      newPin: credNewPin.trim() || undefined,
+    });
+    setSavingCreds(false);
+    if (!res.ok) {
+      showToast("err", res.error ?? "تعذر تحديث بيانات الدخول.");
+      return;
+    }
+    setCredNewPassword("");
+    setCredNewPin("");
+    showToast(
+      "ok",
+      credRole === "doctor"
+        ? "تم تحديث بيانات دخول الطبيب وتشفيرها في قاعدة البيانات بنجاح."
+        : "تم تحديث بيانات دخول السكرتيرة وتشفيرها في قاعدة البيانات بنجاح."
+    );
+  };
 
   useEffect(() => {
     const prices: Record<string, string> = {};
@@ -717,6 +761,113 @@ export function ServicesAndSettingsTab() {
           className="rounded-2xl bg-[#0F172A] hover:bg-[#0D9488] text-white font-heading font-bold px-8 py-3 transition cursor-pointer disabled:opacity-60"
         >
           {savingSettings ? "جارٍ الحفظ..." : "حفظ إعدادات العيادة"}
+        </button>
+      </form>
+
+      {/* Security & Account Credentials (Doctor Only — hashed server-side in Turso) */}
+      <form
+        onSubmit={handleSaveCredentials}
+        className="glass-card-strong rounded-3xl p-6 space-y-5"
+      >
+        <div>
+          <h2 className="font-heading text-xl font-extrabold text-[#0F172A]">
+            أمان الحسابات وتغيير كلمات المرور (خاص بالطبيب)
+          </h2>
+          <p className="text-sm text-[#475569] mt-1">
+            يمكنك تحديث اسم المستخدم أو كلمة المرور أو رمز PIN لكل من حساب الطبيب
+            والسكرتيرة. تُشفَّر جميع القيم تلقائياً على الخادم داخل Turso ولا
+            تظهر أبداً في المتصفح.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { role: "doctor" as const, label: "حساب الطبيب" },
+              { role: "secretary" as const, label: "حساب السكرتيرة" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.role}
+              type="button"
+              onClick={() => setCredRole(opt.role)}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                credRole === opt.role
+                  ? "bg-[#0F172A] text-white border-[#0F172A]"
+                  : "bg-white text-[#0F172A] border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid md:grid-cols-3 gap-4">
+          <div>
+            <label
+              htmlFor="cred-username"
+              className="block text-xs font-bold text-[#334155] mb-1"
+            >
+              اسم المستخدم الجديد
+            </label>
+            <input
+              id="cred-username"
+              type="text"
+              dir="ltr"
+              autoComplete="off"
+              value={credUsername}
+              onChange={(e) => setCredUsername(e.target.value)}
+              placeholder="أدخل اسم المستخدم"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-left"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="cred-password"
+              className="block text-xs font-bold text-[#334155] mb-1"
+            >
+              كلمة المرور الجديدة (اتركها فارغة للإبقاء)
+            </label>
+            <input
+              id="cred-password"
+              type="password"
+              dir="ltr"
+              autoComplete="new-password"
+              value={credNewPassword}
+              onChange={(e) => setCredNewPassword(e.target.value)}
+              placeholder="6 أحرف على الأقل"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-left"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="cred-pin"
+              className="block text-xs font-bold text-[#334155] mb-1"
+            >
+              رمز PIN الجديد (اتركه فارغاً للإبقاء)
+            </label>
+            <input
+              id="cred-pin"
+              type="password"
+              dir="ltr"
+              inputMode="numeric"
+              autoComplete="new-password"
+              value={credNewPin}
+              onChange={(e) => setCredNewPin(e.target.value)}
+              placeholder="4 إلى 8 أرقام"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-left tabular-nums"
+            />
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={savingCreds}
+          className="rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading font-bold px-7 py-3 transition cursor-pointer disabled:opacity-60"
+        >
+          {savingCreds ? "جارٍ التحديث..." : "حفظ بيانات الدخول الجديدة"}
         </button>
       </form>
 

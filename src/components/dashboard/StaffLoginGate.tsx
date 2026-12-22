@@ -10,7 +10,7 @@ import { LUXURY_EASE } from "../MotionPrimitives";
 export function StaffLoginGate() {
   const { signInStaff, clinicSettings } = useClinic();
   const [mode, setMode] = useState<"password" | "pin">("password");
-  const [username, setUsername] = useState("doctor");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
   const [showSecret, setShowSecret] = useState(false);
@@ -28,19 +28,6 @@ export function StaffLoginGate() {
       }
     } finally {
       setLoading(false);
-    }
-  };
-
-  const fillDemo = (role: "doctor" | "secretary") => {
-    setError("");
-    if (role === "doctor") {
-      setUsername("doctor");
-      setPassword("Doctor@2026");
-      setPin("1984");
-    } else {
-      setUsername("secretaire");
-      setPassword("Staff@2026");
-      setPin("2026");
     }
   };
 
@@ -97,7 +84,7 @@ export function StaffLoginGate() {
             </div>
             <div>
               <span className="inline-block px-3 py-1 rounded-full bg-[#CCFBF1] text-[#0F766E] text-xs font-bold mb-2">
-                دخول محمي بصلاحيات منفصلة (RBAC)
+                بوابة الإدارة والطاقم الطبي
               </span>
               <h1 className="font-heading text-2xl font-extrabold text-[#0F172A]">
                 تسجيل دخول الإدارة
@@ -115,6 +102,7 @@ export function StaffLoginGate() {
               type="button"
               onClick={() => {
                 setMode("password");
+                setPin("");
                 setError("");
               }}
               className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
@@ -129,6 +117,7 @@ export function StaffLoginGate() {
               type="button"
               onClick={() => {
                 setMode("pin");
+                setPassword("");
                 setError("");
               }}
               className={`py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
@@ -156,8 +145,8 @@ export function StaffLoginGate() {
                 dir="ltr"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                placeholder="doctor أو secretaire"
+                autoComplete="off"
+                placeholder="أدخل اسم المستخدم"
                 className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-300 bg-white text-left text-[#0F172A] font-semibold"
               />
             </div>
@@ -190,8 +179,10 @@ export function StaffLoginGate() {
                     ? setPassword(e.target.value)
                     : setPin(e.target.value)
                 }
-                placeholder={mode === "password" ? "••••••••" : "••••"}
-                autoComplete="current-password"
+                placeholder={
+                  mode === "password" ? "أدخل كلمة المرور" : "أدخل رمز PIN"
+                }
+                autoComplete="new-password"
                 className="w-full min-h-[48px] px-4 rounded-2xl border border-slate-300 bg-white text-left text-[#0F172A] font-semibold tabular-nums"
               />
             </div>
@@ -213,51 +204,11 @@ export function StaffLoginGate() {
               {loading ? "جارٍ التحقق..." : "دخول إلى لوحة الإدارة"}
             </button>
           </form>
-
-          {/* Ready Test Accounts Box (Explicitly Requested) */}
-          <div className="pt-3 border-t border-slate-200 space-y-2.5">
-            <p className="text-xs font-bold text-[#475569]">
-              حسابات الدخول التجريبية (انقر لتعبئة البيانات تلقائياً):
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => fillDemo("doctor")}
-                className="text-right p-3 rounded-2xl border border-[#0D9488]/30 bg-[#CCFBF1]/45 hover:bg-[#CCFBF1] transition-colors cursor-pointer space-y-0.5"
-              >
-                <strong className="text-[#0F766E] font-heading block">
-                  حساب الطبيب (كامل)
-                </strong>
-                <span dir="ltr" className="block text-[#0F172A] font-mono">
-                  doctor / Doctor@2026
-                </span>
-                <span dir="ltr" className="block text-[#475569] font-mono">
-                  PIN: 1984
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fillDemo("secretary")}
-                className="text-right p-3 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer space-y-0.5"
-              >
-                <strong className="text-[#0F172A] font-heading block">
-                  حساب السكرتيرة
-                </strong>
-                <span dir="ltr" className="block text-[#0F172A] font-mono">
-                  secretaire / Staff@2026
-                </span>
-                <span dir="ltr" className="block text-[#475569] font-mono">
-                  PIN: 2026
-                </span>
-              </button>
-            </div>
-          </div>
         </motion.div>
       </main>
 
       <footer className="py-4 text-center text-xs text-[#475569]">
-        عيادة د. عمار فلاح لطب العظام — حماية الصلاحيات على مستوى الواجهة والخادم
+        عيادة د. عمار فلاح لطب العظام — بوابة الإدارة والطاقم الطبي
       </footer>
     </div>
   );
