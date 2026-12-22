@@ -23,6 +23,8 @@ export function QueueManagementTab({ role }: Props) {
   const {
     dashboard,
     clinicSettings,
+    selectQueueDate,
+    dashboardLoading,
     setClinicStatus,
     addVisit,
     confirmCheckoutPayment,
@@ -37,10 +39,38 @@ export function QueueManagementTab({ role }: Props) {
   const isDoctor = role === "doctor";
   const isSecretary = role === "secretary";
   const currency = clinicSettings.currency || "دج";
+  const serverDate = dashboard?.serverDate || "";
+  const activeQueueDate = dashboard?.selectedQueueDate || serverDate;
+  const isViewingToday = !serverDate || activeQueueDate === serverDate;
+  const upcomingDays = useMemo(
+    () => dashboard?.queueDaysSummary?.upcomingDays ?? [],
+    [dashboard?.queueDaysSummary?.upcomingDays]
+  );
+  const todayQueueCount =
+    dashboard?.queueDaysSummary?.todayCount ??
+    (dashboard?.todayVisits ?? []).length;
+
   const services = useMemo(() => dashboard?.services ?? [], [dashboard?.services]);
   const patients = useMemo(() => dashboard?.patients ?? [], [dashboard?.patients]);
-  const visits = useMemo(() => dashboard?.todayVisits ?? [], [dashboard?.todayVisits]);
+  // Live exam room card ALWAYS reflects actual server TODAY
+  const todayVisits = useMemo(() => dashboard?.todayVisits ?? [], [dashboard?.todayVisits]);
+  // Queue table displays ONLY the selected day's visits
+  const visits = useMemo(
+    () => dashboard?.selectedQueueVisits ?? dashboard?.todayVisits ?? [],
+    [dashboard?.selectedQueueVisits, dashboard?.todayVisits]
+  );
   const isTodayClosed = dashboard?.todayClosing?.isClosed ?? false;
+  const isSelectedDayClosed = isViewingToday
+    ? isTodayClosed
+    : Boolean(dashboard?.selectedQueueIsClosed);
+  const todayPaymentsTotal = useMemo(
+    () =>
+      (dashboard?.todayClosing?.todayPayments ?? []).reduce(
+        (s, p) => s + p.amount,
+        0
+      ),
+    [dashboard?.todayClosing?.todayPayments]
+  );
 
   const visitServices = useMemo(
     () => services.filter((s) => s.category === "visit" && s.isActive),
@@ -61,15 +91,26 @@ export function QueueManagementTab({ role }: Props) {
   const [patientAge, setPatientAge] = useState("");
   const [priorityKind, setPriorityKind] = useState<"normal" | "urgence" | "controle">("normal");
   const [complaint, setComplaint] = useState("");
+  const [manualVisitDate, setManualVisitDate] = useState(activeQueueDate);
   const [frontOfQueue, setFrontOfQueue] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(
     null
   );
 
-  // Current Exam Room (Doctor Pricing State)
+  // Sync manual form date whenever the user switches queue days in the bar
+  useEffect(() => {
+    if (activeQueueDate) {
+      setManualVisitDate(activeQueueDate);
+    }
+  }, [activeQueueDate]);
+
+  // Current Exam Room (ALWAYS bound to actual server TODAY!)
   const currentExamVisit =
-    visits.find((v) => v.status === "داخل الفحص") ?? null;
+    todayVisits.find((v) => v.status === "داخل الفحص") ?? null;
+  const todayWaitingVisits = todayVisits.filter((v) => v.status === "في الانتظار");
+
+  // Counts for the currently viewed queue table
   const waitingVisits = visits.filter((v) => v.status === "في الانتظار");
   const awaitingPaymentVisits = visits.filter(
     (v) => v.status === "بانتظار الدفع"
@@ -187,8 +228,12 @@ export function QueueManagementTab({ role }: Props) {
   const handleAddVisit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSecretary) return;
-    if (isTodayClosed) {
-      showToast("err", "تم إغلاق صندوق اليوم ولا يمكن تسجيل زيارات جديدة.");
+    const targetDate =
+      manualVisitDate && /^\d{4}-\d{2}-\d{2}$/.test(manualVisitDate)
+        ? manualVisitDate
+        : activeQueueDate;
+    if (targetDate === activeQueueDate && isSelectedDayClosed) {
+      showToast("err", `تم إغلاق صندوق يوم ${targetDate} ولا يمكن تسجيل زيارات جديدة.`);
       return;
     }
     setSubmitting(true);
@@ -198,6 +243,7 @@ export function QueueManagementTab({ role }: Props) {
         patientName,
         patientPhone,
         patientAge: patientAge ? Number(patientAge) : null,
+        visitDate: targetDate,
         complaint,
         frontOfQueue,
         isUrgent: priorityKind === "urgence",
@@ -206,13 +252,22 @@ export function QueueManagementTab({ role }: Props) {
       if (!res.ok) {
         showToast("err", res.error ?? "تعذر تسجيل المريض.");
       } else {
+        const createdVisit = res.result as { queueNumber?: number } | undefined;
+        const numText = createdVisit?.queueNumber
+          ? ` برقم #${createdVisit.queueNumber}`
+          : "";
         showToast(
           "ok",
-          frontOfQueue
-            ? "تم إدخال المريض في مقدمة الطابور (بانتظار تحديد السعر من الطبيب)."
-            : "تم تسجيل المريض في طابور اليوم بحالة «في الانتظار»."
+          targetDate === serverDate
+            ? frontOfQueue
+              ? `تم إدخال المريض في مقدمة طابور اليوم${numText} (بانتظار تحديد السعر من الطبيب).`
+              : `تم تسجيل المريض في طابور اليوم${numText} بحالة «في الانتظار».`
+            : `تم تسجيل المريض في طابور يوم ${targetDate}${numText} بحالة «في الانتظار».`
         );
         clearPatientSelection();
+        if (targetDate && targetDate !== activeQueueDate) {
+          void selectQueueDate(targetDate);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -230,7 +285,7 @@ export function QueueManagementTab({ role }: Props) {
   };
 
   const handleCallNext = async () => {
-    if (!isDoctor) return;
+    if (!isSecretary) return;
     setCallingNext(true);
     try {
       const payload = currentExamVisit
@@ -247,7 +302,7 @@ export function QueueManagementTab({ role }: Props) {
         showToast(
           "ok",
           examEffectiveAmount > 0
-            ? `تم حفظ مبلغ ${formatMoneyDZD(examEffectiveAmount, currency)} وإرسال «${currentExamVisit.patientName}» إلى بانتظار الدفع عند السكرتيرة.`
+            ? `تم حفظ مبلغ ${formatMoneyDZD(examEffectiveAmount, currency)} وإرسال «${currentExamVisit.patientName}» إلى بانتظار الدفع.`
             : `تم تسجيل فحص «${currentExamVisit.patientName}» كمجاني/مكتمل ونداء المريض التالي.`
         );
       } else {
@@ -255,6 +310,16 @@ export function QueueManagementTab({ role }: Props) {
       }
     } finally {
       setCallingNext(false);
+    }
+  };
+
+  const handleEnterExamRoom = async (v: VisitRecord) => {
+    if (!isSecretary) return;
+    const res = await updateVisitStatus(v.id, "داخل الفحص");
+    if (!res.ok) {
+      showToast("err", res.error ?? "تعذر إدخال المريض لغرفة الفحص.");
+    } else {
+      showToast("ok", `تم إدخال «${v.patientName}» (#${v.queueNumber}) إلى غرفة الفحص الآن.`);
     }
   };
 
@@ -337,7 +402,7 @@ export function QueueManagementTab({ role }: Props) {
 
   const handleConfirmClearFinished = async () => {
     setClearingQueue(true);
-    const res = await clearFinishedFromQueue();
+    const res = await clearFinishedFromQueue(activeQueueDate);
     setClearingQueue(false);
     setShowClearModal(false);
     if (!res.ok) {
@@ -347,7 +412,7 @@ export function QueueManagementTab({ role }: Props) {
         ?.archivedCount ?? 0;
       showToast(
         "ok",
-        `تم تفريغ ${cnt} حالة منتهية من قائمة اليوم مع الاحتفاظ بكل الفواتير في صندوق اليوم والأرباح الشهرية.`
+        `تم تفريغ ${cnt} حالة منتهية من قائمة ${isViewingToday ? "اليوم" : `يوم ${activeQueueDate}`} مع الاحتفاظ بكل الفواتير في صندوق اليوم والأرباح الشهرية.`
       );
     }
   };
@@ -480,10 +545,10 @@ export function QueueManagementTab({ role }: Props) {
               )}
             </div>
 
-            {isDoctor ? (
+            {isSecretary ? (
               <button
                 type="button"
-                disabled={isTodayClosed || callingNext || (!currentExamVisit && waitingVisits.length === 0)}
+                disabled={isTodayClosed || callingNext || (!currentExamVisit && todayWaitingVisits.length === 0)}
                 onClick={() => void handleCallNext()}
                 className="min-h-[50px] px-5 rounded-2xl bg-[#0D9488] hover:bg-[#14B8A6] disabled:opacity-50 text-white font-heading text-sm font-extrabold transition-colors cursor-pointer shrink-0 shadow-lg"
               >
@@ -494,14 +559,38 @@ export function QueueManagementTab({ role }: Props) {
                     : "نداء المريض التالي ←"}
               </button>
             ) : (
-              <span className="text-xs text-slate-200 bg-white/10 px-4 py-2.5 rounded-xl shrink-0">
-                تحديد السعر من صلاحية الطبيب، والتحصيل هنا بعد الخروج
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#99F6E4] bg-white/10 border border-white/15 px-3.5 py-2 rounded-xl shrink-0">
+                وضع العرض والمراقبة فقط
               </span>
             )}
           </div>
 
-          {/* Doctor Exam Room Pricing Controls (Visit Type + Actes + Editable Final Amount) */}
-          {isDoctor && currentExamVisit && (
+          {/* Doctor Read-Only Quick Summary (Current Patient, Waiting Count, Today Cash) */}
+          {isDoctor && (
+            <div className="pt-3 border-t border-white/15 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-2xl bg-white/10 border border-white/10 px-3.5 py-2.5">
+                <span className="text-slate-300 block">عدد المنتظرين اليوم</span>
+                <strong className="font-heading text-xl font-extrabold text-white tabular-nums">
+                  {todayWaitingVisits.length}
+                </strong>
+              </div>
+              <div className="rounded-2xl bg-white/10 border border-white/10 px-3.5 py-2.5">
+                <span className="text-slate-300 block">إجمالي زيارات اليوم</span>
+                <strong className="font-heading text-xl font-extrabold text-white tabular-nums">
+                  {todayVisits.length}
+                </strong>
+              </div>
+              <div className="rounded-2xl bg-[#0D9488]/25 border border-[#14B8A6]/40 px-3.5 py-2.5">
+                <span className="text-[#CCFBF1] block">صندوق اليوم (المحصّل)</span>
+                <strong className="font-heading text-xl font-extrabold text-[#5EEAD4] tabular-nums">
+                  {formatMoneyDZD(todayPaymentsTotal, currency)}
+                </strong>
+              </div>
+            </div>
+          )}
+
+          {/* Secretary Exam Room Pricing Controls (Visit Type + Actes + Editable Final Amount) */}
+          {isSecretary && currentExamVisit && (
             <div className="pt-3 border-t border-white/15 space-y-3">
               {/* Visit Type */}
               <div className="space-y-1.5">
@@ -606,7 +695,7 @@ export function QueueManagementTab({ role }: Props) {
                 <span className="text-[11px] text-slate-300 ms-auto">
                   {examEffectiveAmount === 0
                     ? "سيُحفظ تلقائياً كمجاني / مكتمل"
-                    : "سيُرسل إلى «بانتظار الدفع» عند السكرتيرة"}
+                    : "سيُرسل إلى «بانتظار الدفع» لتأكيد التحصيل"}
                 </span>
               </div>
             </div>
@@ -620,11 +709,18 @@ export function QueueManagementTab({ role }: Props) {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div>
               <h2 className="font-heading text-xl font-bold text-[#0F172A]">
-                تسجيل مريض جديد في الطابور اليومي
+                {isViewingToday
+                  ? "تسجيل مريض جديد في الطابور اليومي"
+                  : `تسجيل مريض جديد في طابور يوم ${activeQueueDate}`}
               </h2>
               <p className="text-xs text-[#475569]">
-                يُسجّل المريض مجاناً بحالة «في الانتظار» — ويُحدّد الطبيب نوع
-                الفحص والإجراءات والمبلغ داخل غرفة الفحص.
+                يُسجّل المريض مجاناً بحالة «في الانتظار» في{" "}
+                <strong className="text-[#0F172A]">
+                  {manualVisitDate === serverDate
+                    ? "طابور اليوم"
+                    : `طابور يوم ${manualVisitDate}`}
+                </strong>{" "}
+                — يمكنك اختيار نوع الزيارة والإجراءات والسعر عند إدخاله لغرفة الفحص.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -794,7 +890,7 @@ export function QueueManagementTab({ role }: Props) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-              <div className="sm:col-span-9">
+              <div className="sm:col-span-6">
                 <label className="block text-xs font-bold text-[#0F172A] mb-1">
                   سبب الزيارة / ملاحظة سريعة
                 </label>
@@ -807,12 +903,30 @@ export function QueueManagementTab({ role }: Props) {
                 />
               </div>
               <div className="sm:col-span-3">
+                <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                  تاريخ الطابور
+                </label>
+                <input
+                  type="date"
+                  value={manualVisitDate}
+                  onChange={(e) => setManualVisitDate(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold text-[#0F172A] tabular-nums"
+                />
+              </div>
+              <div className="sm:col-span-3">
                 <button
                   type="submit"
-                  disabled={submitting || isTodayClosed}
+                  disabled={
+                    submitting ||
+                    (manualVisitDate === activeQueueDate && isSelectedDayClosed)
+                  }
                   className="w-full min-h-[44px] px-4 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white font-heading text-sm font-bold cursor-pointer"
                 >
-                  {submitting ? "جارٍ الحفظ..." : "إضافة للطابور"}
+                  {submitting
+                    ? "جارٍ الحفظ..."
+                    : manualVisitDate === serverDate
+                      ? "إضافة لطابور اليوم"
+                      : "إضافة لطابور اليوم المحدد"}
                 </button>
               </div>
             </div>
@@ -844,11 +958,97 @@ export function QueueManagementTab({ role }: Props) {
         </section>
       )}
 
-      {/* Today's Live Queue Table */}
+      {/* Day-Switcher Queue Table */}
       <section className="glass-card-strong rounded-3xl p-5 sm:p-6 space-y-4">
+        {/* Per-Day Queue Switcher Bar */}
+        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void selectQueueDate(serverDate)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer tabular-nums ${
+                isViewingToday
+                  ? "bg-[#0F172A] text-white border-[#0F172A] shadow-sm"
+                  : "bg-white text-[#0F172A] border-slate-300 hover:bg-slate-100"
+              }`}
+            >
+              اليوم ({todayQueueCount})
+            </button>
+
+            {upcomingDays.map((day) => {
+              const selected = activeQueueDate === day.date;
+              return (
+                <button
+                  key={day.date}
+                  type="button"
+                  onClick={() => void selectQueueDate(day.date)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer tabular-nums ${
+                    selected
+                      ? "bg-[#0D9488] text-white border-[#0D9488] shadow-sm"
+                      : "bg-white text-[#0F766E] border-[#0D9488]/30 hover:bg-[#CCFBF1]/60"
+                  }`}
+                >
+                  <span dir="ltr">{day.date}</span> ({day.count})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="queue-date-picker"
+              className="text-[11px] font-bold text-[#475569] whitespace-nowrap"
+            >
+              يوم آخر:
+            </label>
+            <input
+              id="queue-date-picker"
+              type="date"
+              value={activeQueueDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  void selectQueueDate(e.target.value);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-[#0F172A] tabular-nums cursor-pointer"
+            />
+          </div>
+        </div>
+
+        {!isViewingToday && (
+          <div className="rounded-2xl bg-sky-50 border border-sky-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-sky-900">
+            <span>
+              أنت تستعرض الآن طابور يوم{" "}
+              <strong dir="ltr" className="tabular-nums underline">
+                {activeQueueDate}
+              </strong>
+              {" — "}عداد الصفحة الرئيسية وصندوق اليوم يبقيان مرتبطين بتاريخ
+              اليوم الفعلي فقط (
+              <span dir="ltr" className="tabular-nums">
+                {serverDate}
+              </span>
+              ).
+            </span>
+            <button
+              type="button"
+              onClick={() => void selectQueueDate(serverDate)}
+              className="px-3 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-extrabold cursor-pointer"
+            >
+              العودة لليوم
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-heading text-xl font-bold text-[#0F172A]">
-            قائمة طابور اليوم ({visits.length} زيارة)
+            {isViewingToday
+              ? `قائمة طابور اليوم (${visits.length} زيارة)`
+              : `قائمة طابور يوم ${activeQueueDate} (${visits.length} زيارة)`}
+            {dashboardLoading && (
+              <span className="text-xs font-semibold text-[#0D9488] mr-2">
+                جارٍ التحميل...
+              </span>
+            )}
           </h2>
           <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold">
             <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200 tabular-nums">
@@ -868,15 +1068,22 @@ export function QueueManagementTab({ role }: Props) {
                 غائب: {absentVisits.length}
               </span>
             )}
-            <button
-              type="button"
-              disabled={finishedVisitsCount === 0}
-              onClick={() => setShowClearModal(true)}
-              className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 disabled:opacity-45 text-slate-700 hover:text-rose-700 border border-slate-300 hover:border-rose-200 text-xs font-extrabold transition cursor-pointer disabled:cursor-not-allowed"
-              title="إزالة الحالات المنتهية (تم الفحص وغائب) من القائمة دون حذف السجلات المالية"
-            >
-              تفريغ الحالات المنتهية ({finishedVisitsCount})
-            </button>
+            {isSecretary && (
+              <button
+                type="button"
+                disabled={finishedVisitsCount === 0}
+                onClick={() => setShowClearModal(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 disabled:opacity-45 text-slate-700 hover:text-rose-700 border border-slate-300 hover:border-rose-200 text-xs font-extrabold transition cursor-pointer disabled:cursor-not-allowed"
+                title="إزالة الحالات المنتهية (تم الفحص وغائب) من القائمة دون حذف السجلات المالية"
+              >
+                تفريغ الحالات المنتهية ({finishedVisitsCount})
+              </button>
+            )}
+            {isDoctor && (
+              <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-300 text-xs font-bold">
+                وضع القراءة فقط
+              </span>
+            )}
           </div>
         </div>
 
@@ -888,15 +1095,21 @@ export function QueueManagementTab({ role }: Props) {
                 <th className="py-3 px-3 text-right">المريض</th>
                 <th className="py-3 px-3 text-right">النوع والإجراءات</th>
                 <th className="py-3 px-3 text-right">المبلغ / الدفع</th>
-                <th className="py-3 px-3 text-right">الحالة</th>
-                <th className="py-3 px-3 text-right rounded-tl-xl">إجراءات</th>
+                <th className={`py-3 px-3 text-right ${isDoctor ? "rounded-tl-xl" : ""}`}>
+                  الحالة
+                </th>
+                {isSecretary && (
+                  <th className="py-3 px-3 text-right rounded-tl-xl">إجراءات</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visits.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-[#475569]">
-                    لا توجد زيارات مسجلة اليوم بعد.
+                  <td colSpan={isSecretary ? 6 : 5} className="py-8 text-center text-[#475569]">
+                    {isViewingToday
+                      ? "لا توجد زيارات مسجلة اليوم بعد."
+                      : `لا توجد مواعيد أو زيارات مسجلة ليوم ${activeQueueDate}.`}
                   </td>
                 </tr>
               ) : (
@@ -1024,7 +1237,7 @@ export function QueueManagementTab({ role }: Props) {
                           >
                             {v.status}
                           </span>
-                          {!isTodayClosed && (
+                          {isSecretary && !isSelectedDayClosed && (
                             <select
                               value={v.status}
                               onChange={(e) =>
@@ -1046,85 +1259,95 @@ export function QueueManagementTab({ role }: Props) {
                           )}
                         </div>
                       </td>
-                      <td data-label="إجراءات" className="py-3 px-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {v.status === "في الانتظار" && !isTodayClosed && (
-                            <>
+                      {isSecretary && (
+                        <td data-label="إجراءات" className="py-3 px-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {v.status === "في الانتظار" && !isSelectedDayClosed && (
+                              <>
+                                <button
+                                  type="button"
+                                  title="إدخال المريض مباشرة إلى غرفة الفحص"
+                                  onClick={() => void handleEnterExamRoom(v)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  إدخال للفحص
+                                </button>
+                                <button
+                                  type="button"
+                                  title="تقديم في الطابور"
+                                  onClick={() => reorderVisit(v.id, "up")}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  title="تأخير في الطابور"
+                                  onClick={() => reorderVisit(v.id, "down")}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  title="وضع في المقدمة"
+                                  onClick={() => reorderVisit(v.id, "front")}
+                                  className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                                >
+                                  أولاً
+                                </button>
+                                <button
+                                  type="button"
+                                  title="تحديد المريض كغائب"
+                                  onClick={() => void handleMarkAbsent(v)}
+                                  className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-bold cursor-pointer"
+                                >
+                                  غائب
+                                </button>
+                              </>
+                            )}
+                            {v.status === "غائب" && !isSelectedDayClosed && (
                               <button
                                 type="button"
-                                title="تقديم في الطابور"
-                                onClick={() => reorderVisit(v.id, "up")}
-                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                                onClick={() => void handleRestoreToQueue(v)}
+                                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-bold cursor-pointer"
                               >
-                                ↑
+                                إعادة للطابور
                               </button>
+                            )}
+                            {awaitingPay && !isSelectedDayClosed && (
                               <button
                                 type="button"
-                                title="تأخير في الطابور"
-                                onClick={() => reorderVisit(v.id, "down")}
-                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold cursor-pointer"
+                                onClick={() => openCheckoutModal(v)}
+                                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer shadow-sm"
                               >
-                                ↓
+                                تحصيل الدفع
                               </button>
+                            )}
+                            {(v.status === "تم الفحص" ||
+                              v.status === "غائب" ||
+                              v.status === "ملغى") && (
                               <button
                                 type="button"
-                                title="وضع في المقدمة"
-                                onClick={() => reorderVisit(v.id, "front")}
-                                className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                                title={`إزالة من قائمة ${isViewingToday ? "اليوم" : `يوم ${activeQueueDate}`} (مع حفظ السجلات المالية)`}
+                                onClick={() => void handleArchiveVisit(v)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer"
                               >
-                                أولاً
+                                × إزالة
                               </button>
+                            )}
+                            {!isSelectedDayClosed && v.status === "في الانتظار" && (
                               <button
                                 type="button"
-                                title="تحديد المريض كغائب"
-                                onClick={() => void handleMarkAbsent(v)}
-                                className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-bold cursor-pointer"
+                                onClick={() => deleteVisit(v.id)}
+                                className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer"
                               >
-                                غائب
+                                حذف
                               </button>
-                            </>
-                          )}
-                          {v.status === "غائب" && !isTodayClosed && (
-                            <button
-                              type="button"
-                              onClick={() => void handleRestoreToQueue(v)}
-                              className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-bold cursor-pointer"
-                            >
-                              إعادة للطابور
-                            </button>
-                          )}
-                          {isSecretary && awaitingPay && !isTodayClosed && (
-                            <button
-                              type="button"
-                              onClick={() => openCheckoutModal(v)}
-                              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer shadow-sm"
-                            >
-                              تحصيل الدفع
-                            </button>
-                          )}
-                          {(v.status === "تم الفحص" ||
-                            v.status === "غائب" ||
-                            v.status === "ملغى") && (
-                            <button
-                              type="button"
-                              title="إزالة من قائمة اليوم (مع حفظ السجلات المالية)"
-                              onClick={() => void handleArchiveVisit(v)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer"
-                            >
-                              × إزالة
-                            </button>
-                          )}
-                          {!isTodayClosed && v.status === "في الانتظار" && (
-                            <button
-                              type="button"
-                              onClick={() => deleteVisit(v.id)}
-                              className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer"
-                            >
-                              حذف
-                            </button>
-                          )}
-                        </div>
-                      </td>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -1232,15 +1455,15 @@ export function QueueManagementTab({ role }: Props) {
         <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-3xl p-6 space-y-4 shadow-2xl border border-slate-200">
             <h3 className="font-heading text-lg font-extrabold text-[#0F172A]">
-              تفريغ الحالات المنتهية من قائمة اليوم
+              تفريغ الحالات المنتهية من قائمة {isViewingToday ? "اليوم" : `يوم ${activeQueueDate}`}
             </h3>
             <p className="text-sm text-[#334155] leading-relaxed">
               ستؤدي هذه العملية إلى إزالة{" "}
               <strong className="text-[#0F172A]">
                 {finishedVisitsCount} حالة منتهية
               </strong>{" "}
-              (<strong>تم الفحص</strong> و<strong>غائب</strong>) من قائمة طابور
-              اليوم فقط.
+              (<strong>تم الفحص</strong> و<strong>غائب</strong>) من قائمة طابور{" "}
+              {isViewingToday ? "اليوم" : `يوم ${activeQueueDate}`} فقط.
             </p>
             <div className="rounded-2xl bg-[#CCFBF1]/60 border border-[#0D9488]/30 p-3 text-xs font-bold text-[#0F766E] leading-relaxed">
               ✓ تبقى جميع السجلات المالية والفواتير محفوظة بالكامل داخل «صندوق

@@ -50,6 +50,7 @@ export function ServicesAndSettingsTab() {
     null
   );
   const [savingSettings, setSavingSettings] = useState(false);
+  const [togglingProfit, setTogglingProfit] = useState(false);
   const [deletingService, setDeletingService] = useState<ServiceItem | null>(
     null
   );
@@ -183,6 +184,25 @@ export function ServicesAndSettingsTab() {
     }
   };
 
+  const handleToggleProfitTracking = async () => {
+    const nextValue = !clinicSettings.enableProfitTracking;
+    setTogglingProfit(true);
+    const res = await updateClinicSettings({
+      enableProfitTracking: nextValue,
+    });
+    setTogglingProfit(false);
+    if (!res.ok) {
+      showToast("err", res.error ?? "تعذر تحديث حالة التبويب.");
+      return;
+    }
+    showToast(
+      "ok",
+      nextValue
+        ? "تم تفعيل تبويب «المصاريف والأرباح الشهرية» واستعادة جميع البيانات السابقة."
+        : "تم إخفاء تبويب «المصاريف والأرباح الشهرية» مؤقتاً دون حذف أي بيانات مالية."
+    );
+  };
+
   const visitServices = services.filter((s) => s.category === "visit");
   const acteServices = services.filter((s) => s.category === "acte");
 
@@ -289,6 +309,65 @@ export function ServicesAndSettingsTab() {
           {toast.msg}
         </div>
       )}
+
+      {/* Dashboard Features Toggle (Doctor Only) */}
+      <div className="glass-card-strong rounded-3xl p-6 space-y-4">
+        <div>
+          <h2 className="font-heading text-xl font-extrabold text-[#0F172A]">
+            تفعيل ميزات لوحة التحكم
+          </h2>
+          <p className="text-sm text-[#475569] mt-1">
+            يمكنك إظهار أو إخفاء الوحدات الاختيارية في القائمة الجانبية دون حذف
+            أي سجلات من قاعدة البيانات.
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <strong className="font-heading text-sm sm:text-base font-extrabold text-[#0F172A]">
+                تفعيل تبويب المصاريف والأرباح الشهرية
+              </strong>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  clinicSettings.enableProfitTracking
+                    ? "bg-[#CCFBF1] text-[#0F766E] border-[#0D9488]/30"
+                    : "bg-slate-200 text-slate-600 border-slate-300"
+                }`}
+              >
+                {clinicSettings.enableProfitTracking ? "مفعّل" : "معطّل"}
+              </span>
+            </div>
+            <p className="text-xs text-[#64748B] leading-relaxed">
+              عند التعطيل، يُخفى التبويب تماماً من القائمة الجانبية ويُمنع الوصول
+              إليه عبر الرابط المباشر، مع الاحتفاظ بجميع المصاريف والأرباح السابقة
+              سليمة في Turso.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={clinicSettings.enableProfitTracking}
+            aria-label="تفعيل تبويب المصاريف والأرباح الشهرية"
+            disabled={togglingProfit}
+            onClick={() => void handleToggleProfitTracking()}
+            className={`relative inline-flex h-8 w-16 shrink-0 items-center rounded-full border-2 transition-colors duration-200 cursor-pointer disabled:opacity-60 ${
+              clinicSettings.enableProfitTracking
+                ? "bg-[#0D9488] border-[#0D9488]"
+                : "bg-slate-300 border-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-transform duration-200 ${
+                clinicSettings.enableProfitTracking
+                  ? "-translate-x-1"
+                  : "-translate-x-8"
+              }`}
+            />
+          </button>
+        </div>
+      </div>
 
       {/* Services Pricing Table */}
       <div className="glass-card-strong rounded-3xl p-6 space-y-5">
