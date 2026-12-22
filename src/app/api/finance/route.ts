@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
+  getClinicSettings,
   getMonthlyFinanceReport,
   getTodayServerISO,
   verifySessionToken,
@@ -25,6 +26,17 @@ export async function GET(req: Request) {
   if (session.role !== "doctor") {
     return NextResponse.json(
       { ok: false, error: "ممنوع: التقارير المالية والأرباح الشهرية خاصة بالطبيب فقط." },
+      { status: 403 }
+    );
+  }
+
+  const settings = await getClinicSettings();
+  if (!settings.enableProfitTracking) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "تم تعطيل تبويب المصاريف والأرباح الشهرية من إعدادات العيادة.",
+      },
       { status: 403 }
     );
   }
