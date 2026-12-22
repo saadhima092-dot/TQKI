@@ -34,17 +34,17 @@ export async function POST(req: Request) {
   }
 
   const mode = body?.mode === "pin" ? "pin" : "password";
-  const username = String(body?.username ?? "");
+  const username = String(body?.username ?? "").trim();
   const secret =
     mode === "pin" ? String(body?.pin ?? "") : String(body?.password ?? "");
 
-  if (!secret.trim()) {
+  if (!username || !secret.trim()) {
     return NextResponse.json(
       {
         ok: false,
         error:
           mode === "pin"
-            ? "يرجى إدخال رمز PIN."
+            ? "يرجى إدخال اسم المستخدم ورمز PIN."
             : "يرجى إدخال اسم المستخدم وكلمة المرور.",
       },
       { status: 400 }
@@ -58,15 +58,20 @@ export async function POST(req: Request) {
         ok: false,
         error:
           mode === "pin"
-            ? "رمز PIN غير صحيح لهذا الحساب."
+            ? "بيانات الدخول غير صحيحة. يرجى التأكد من اسم المستخدم ورمز PIN."
             : "بيانات الدخول غير صحيحة. يرجى التأكد من اسم المستخدم وكلمة المرور.",
       },
       { status: 401 }
     );
   }
 
+  const isHttps =
+    req.url.startsWith("https://") ||
+    req.headers.get("x-forwarded-proto") === "https";
+
   jar.set(COOKIE_NAME, signSessionToken(session), {
     httpOnly: true,
+    secure: isHttps,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 7,
