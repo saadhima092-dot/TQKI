@@ -97,7 +97,8 @@ export function AppointmentRequestsTab() {
         r.patientName.toLowerCase().includes(q) ||
         r.phone.toLowerCase().includes(q) ||
         r.notes.toLowerCase().includes(q) ||
-        r.preferredDate.includes(q)
+        r.preferredDate.includes(q) ||
+        r.preferredTime.includes(q)
       );
     });
   }, [requests, filter, search]);
@@ -298,7 +299,7 @@ export function AppointmentRequestsTab() {
                 <tr className="border-b border-slate-200 text-xs text-[#64748B]">
                   <th className="py-2.5 px-3 font-bold">المريض</th>
                   <th className="py-2.5 px-3 font-bold">الهاتف</th>
-                  <th className="py-2.5 px-3 font-bold">اليوم المفضل</th>
+                  <th className="py-2.5 px-3 font-bold">اليوم والوقت المفضل</th>
                   <th className="py-2.5 px-3 font-bold">الملاحظة / السبب</th>
                   <th className="py-2.5 px-3 font-bold">الحالة</th>
                   <th className="py-2.5 px-3 font-bold">إجراءات سريعة</th>
@@ -341,12 +342,26 @@ export function AppointmentRequestsTab() {
                         </div>
                       </td>
                       <td className="py-3.5 px-3">
-                        <span
-                          dir="ltr"
-                          className="inline-block px-2.5 py-1 rounded-lg bg-slate-100 text-[#0F172A] text-xs font-extrabold tabular-nums"
-                        >
-                          {req.preferredDate}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            dir="ltr"
+                            className="inline-block px-2.5 py-1 rounded-lg bg-slate-100 text-[#0F172A] text-xs font-extrabold tabular-nums"
+                          >
+                            {req.preferredDate}
+                          </span>
+                          {req.preferredTime ? (
+                            <span
+                              dir="ltr"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#CCFBF1] text-[#0F766E] text-[11px] font-extrabold tabular-nums"
+                            >
+                              {req.preferredTime}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              وقت غير محدد
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-3 max-w-[240px]">
                         <p className="text-xs text-[#334155] leading-relaxed whitespace-pre-wrap">

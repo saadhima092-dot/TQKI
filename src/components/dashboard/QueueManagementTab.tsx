@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useClinic } from "@/lib/clinic-store";
 import {
+  formatLastUpdatedTimeDZ,
   formatMoneyDZD,
   getClinicStatusMeta,
   normalizePhoneDigits,
@@ -23,9 +24,11 @@ export function QueueManagementTab({ role }: Props) {
   const {
     dashboard,
     clinicSettings,
+    queueMetrics,
     selectQueueDate,
     dashboardLoading,
     setClinicStatus,
+    setLiveQueueOverride,
     addVisit,
     confirmCheckoutPayment,
     updateVisitStatus,
@@ -71,6 +74,63 @@ export function QueueManagementTab({ role }: Props) {
       ),
     [dashboard?.todayClosing?.todayPayments]
   );
+
+  // Quick Live Public Counter Control (Synced with local clinic Logiciel)
+  const [liveWaitDraft, setLiveWaitDraft] = useState(
+    String(queueMetrics.waitingCount)
+  );
+  const [liveEstDraft, setLiveEstDraft] = useState(
+    String(queueMetrics.estimatedWaitMinutes)
+  );
+  const [liveEstManual, setLiveEstManual] = useState(
+    queueMetrics.manualEstimatedWaitMinutes !== null &&
+      queueMetrics.manualEstimatedWaitMinutes !== undefined
+  );
+  const [savingLiveCounter, setSavingLiveCounter] = useState(false);
+
+  useEffect(() => {
+    setLiveWaitDraft(String(queueMetrics.waitingCount));
+    setLiveEstDraft(String(queueMetrics.estimatedWaitMinutes));
+    setLiveEstManual(
+      queueMetrics.manualEstimatedWaitMinutes !== null &&
+        queueMetrics.manualEstimatedWaitMinutes !== undefined
+    );
+  }, [
+    queueMetrics.waitingCount,
+    queueMetrics.estimatedWaitMinutes,
+    queueMetrics.manualEstimatedWaitMinutes,
+  ]);
+
+  const liveLastUpdatedLabel = formatLastUpdatedTimeDZ(
+    queueMetrics.lastUpdatedAt
+  );
+
+  const commitLiveCounter = async (
+    nextWaiting: number,
+    manualEstMinutes?: number | null
+  ) => {
+    const safeWaiting = Math.max(0, Math.min(500, Math.round(nextWaiting)));
+    const estPayload =
+      manualEstMinutes !== undefined
+        ? manualEstMinutes
+        : liveEstManual
+          ? Math.max(0, Math.round(Number(liveEstDraft) || 0))
+          : null;
+    setSavingLiveCounter(true);
+    const res = await setLiveQueueOverride({
+      waitingCount: safeWaiting,
+      estimatedWaitMinutes: estPayload,
+    });
+    setSavingLiveCounter(false);
+    if (!res.ok) {
+      showToast("err", res.error ?? "تعذر تحديث العداد المباشر.");
+    } else {
+      showToast(
+        "ok",
+        `تم تحديث الأرقام المباشرة على الموقع (${safeWaiting} في الانتظار).`
+      );
+    }
+  };
 
   const visitServices = useMemo(
     () => services.filter((s) => s.category === "visit" && s.isActive),
@@ -458,9 +518,9 @@ export function QueueManagementTab({ role }: Props) {
         </div>
       )}
 
-      {/* Clinic Status Bar + Current Exam Room (with Doctor Pricing Controls!) */}
+      {/* Top Row: Clinic Status + Quick Live Counter Control (Synced with Logiciel) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <div className="lg:col-span-4 glass-card-strong rounded-3xl p-5 flex flex-col justify-between space-y-4">
+        <div className="lg:col-span-5 glass-card-strong rounded-3xl p-5 flex flex-col justify-between space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-heading text-base font-bold text-[#0F172A]">
               حالة العيادة المباشرة على الموقع
@@ -510,7 +570,178 @@ export function QueueManagementTab({ role }: Props) {
           </div>
         </div>
 
-        <div className="lg:col-span-8 bg-gradient-to-l from-[#0F172A] to-[#1E293B] text-white rounded-3xl p-5 space-y-4 shadow-md">
+        {/* Quick Public Counter Sync Card (for local Logiciel workflow — Secretary & Doctor) */}
+        <div className="lg:col-span-7 glass-card-strong rounded-3xl p-5 flex flex-col justify-between space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-heading text-base font-bold text-[#0F172A]">
+                تحكم سريع بالأرقام الظاهرة للمرضى
+              </h2>
+              <p className="text-[11px] text-[#64748B]">
+                مزامنة فورية مع برنامج العيادة المحلي (Logiciel)
+                {liveLastUpdatedLabel && (
+                  <span className="tabular-nums font-bold text-[#0F766E] mr-1.5">
+                    • آخر تحديث: {liveLastUpdatedLabel}
+                  </span>
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={savingLiveCounter}
+              onClick={() => void commitLiveCounter(0, null)}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-300 hover:border-rose-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              title="إرجاع عدد المنتظرين إلى 0 لبداية يوم جديد"
+            >
+              تصفير العداد
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Waiting Count Control */}
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+              <label
+                htmlFor="live-wait-input"
+                className="text-xs font-bold text-[#334155] block"
+              >
+                في الانتظار (يظهر للزوار)
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingLiveCounter || queueMetrics.waitingCount <= 0}
+                  onClick={() =>
+                    void commitLiveCounter(
+                      queueMetrics.waitingCount - 1,
+                      liveEstManual ? undefined : null
+                    )
+                  }
+                  aria-label="إنقاص عدد المنتظرين بمقدار 1"
+                  className="w-12 h-11 rounded-xl bg-white hover:bg-rose-50 border border-slate-300 text-lg font-extrabold text-[#0F172A] hover:text-rose-700 disabled:opacity-45 cursor-pointer shrink-0 transition"
+                >
+                  −1
+                </button>
+                <input
+                  id="live-wait-input"
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={liveWaitDraft}
+                  onChange={(e) => setLiveWaitDraft(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Math.max(
+                      0,
+                      Math.round(Number(liveWaitDraft) || 0)
+                    );
+                    if (parsed !== queueMetrics.waitingCount) {
+                      void commitLiveCounter(parsed, liveEstManual ? undefined : null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const parsed = Math.max(
+                        0,
+                        Math.round(Number(liveWaitDraft) || 0)
+                      );
+                      void commitLiveCounter(parsed, liveEstManual ? undefined : null);
+                    }
+                  }}
+                  className="w-full h-11 px-2 rounded-xl border border-slate-300 bg-white text-center font-heading text-xl font-extrabold text-[#0F172A] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+                />
+                <button
+                  type="button"
+                  disabled={savingLiveCounter}
+                  onClick={() =>
+                    void commitLiveCounter(
+                      queueMetrics.waitingCount + 1,
+                      liveEstManual ? undefined : null
+                    )
+                  }
+                  aria-label="زيادة عدد المنتظرين بمقدار 1"
+                  className="w-12 h-11 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-lg font-extrabold disabled:opacity-50 cursor-pointer shrink-0 transition shadow-sm"
+                >
+                  +1
+                </button>
+              </div>
+            </div>
+
+            {/* Estimated Wait Time Control */}
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="live-est-input"
+                  className="text-xs font-bold text-[#334155]"
+                >
+                  الانتظار التقديري (دقيقة)
+                </label>
+                {liveEstManual && (
+                  <button
+                    type="button"
+                    disabled={savingLiveCounter}
+                    onClick={() => {
+                      setLiveEstManual(false);
+                      void commitLiveCounter(queueMetrics.waitingCount, null);
+                    }}
+                    className="text-[11px] font-bold text-[#0D9488] hover:underline cursor-pointer"
+                  >
+                    إرجاع للتلقائي
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="live-est-input"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  step={5}
+                  value={liveEstDraft}
+                  onChange={(e) => {
+                    setLiveEstDraft(e.target.value);
+                    setLiveEstManual(true);
+                  }}
+                  onBlur={() => {
+                    const parsed = Math.max(
+                      0,
+                      Math.round(Number(liveEstDraft) || 0)
+                    );
+                    if (
+                      liveEstManual &&
+                      parsed !== queueMetrics.estimatedWaitMinutes
+                    ) {
+                      void commitLiveCounter(queueMetrics.waitingCount, parsed);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const parsed = Math.max(
+                        0,
+                        Math.round(Number(liveEstDraft) || 0)
+                      );
+                      void commitLiveCounter(queueMetrics.waitingCount, parsed);
+                    }
+                  }}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-center font-heading text-xl font-extrabold text-[#0D9488] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+                />
+                <span className="text-xs font-bold text-[#475569] shrink-0">
+                  {Number(liveEstDraft) === 0 ? "بدون انتظار" : "دقيقة"}
+                </span>
+              </div>
+              <span className="text-[10px] text-[#64748B] block">
+                التلقائي: {queueMetrics.waitingCount} ×{" "}
+                {clinicSettings.avgMinutesPerVisit} د ={" "}
+                {queueMetrics.waitingCount * clinicSettings.avgMinutesPerVisit}{" "}
+                دقيقة
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Current Exam Room Card */}
+      <div className="bg-gradient-to-l from-[#0F172A] to-[#1E293B] text-white rounded-3xl p-5 space-y-4 shadow-md">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="space-y-1 min-w-0">
               <span className="text-xs text-slate-300 block">
@@ -700,7 +931,7 @@ export function QueueManagementTab({ role }: Props) {
               </div>
             </div>
           )}
-        </div>
+      {/* Current Exam Room Card closed */}
       </div>
 
       {/* Add Patient to Queue Form (Secretary ONLY — simplified, NO price/actes/payment!) */}
