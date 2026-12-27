@@ -12,7 +12,12 @@ import {
   StaggerContainer,
 } from "@/components/MotionPrimitives";
 import { useClinic } from "@/lib/clinic-store";
-import { getClinicStatusMeta, SPECIALTIES } from "@/lib/seed-data";
+import {
+  formatEstimatedWaitAR,
+  formatLastUpdatedTimeDZ,
+  getClinicStatusMeta,
+  SPECIALTIES,
+} from "@/lib/seed-data";
 
 const Ortho3DStage = dynamic(
   () => import("@/components/Ortho3DStage").then((m) => m.Ortho3DStage),
@@ -46,6 +51,11 @@ export default function PatientPortalHomePage() {
     SPECIALTIES.find((s) => s.id === activeSpecialtyId) ?? SPECIALTIES[0];
 
   const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
+  const lastUpdatedLabel = formatLastUpdatedTimeDZ(queueMetrics.lastUpdatedAt);
+  const estimatedWaitText = formatEstimatedWaitAR(
+    queueMetrics.estimatedWaitMinutes,
+    queueMetrics.waitingCount
+  );
   const telHref = `tel:${clinicSettings.phone.replace(/\s+/g, "")}`;
   const landlineHref = `tel:${clinicSettings.landline.replace(/\s+/g, "")}`;
   const whatsappClean = clinicSettings.whatsappNumber.replace(/[^\d]/g, "");
@@ -165,42 +175,57 @@ export default function PatientPortalHomePage() {
                 </motion.div>
               </div>
 
-              {/* Live Queue Telemetry Strip bound strictly to TODAY */}
-              <div className="grid grid-cols-3 gap-3 pt-2 max-w-2xl">
-                <div className="glass-card rounded-2xl p-3.5">
-                  <span className="text-[11px] sm:text-xs text-[#475569] block">
-                    غرفة الفحص الآن
+              {/* Live Queue Telemetry Strip (3 equal cards — No Exam Room, No Completed Count) */}
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-2 max-w-2xl">
+                <div className="glass-card rounded-2xl p-3 sm:p-3.5 text-center sm:text-right flex flex-col justify-between">
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#475569] block">
+                    في الانتظار
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0D9488] tabular-nums block">
-                    {queueMetrics.currentExamQueueNumber
-                      ? `#${queueMetrics.currentExamQueueNumber}`
-                      : "متاح"}
+                  <strong className="font-heading text-2xl sm:text-3xl font-extrabold text-[#0D9488] tabular-nums block mt-0.5">
+                    {queueMetrics.waitingCount}
                   </strong>
-                  <span className="text-[10px] text-[#64748B] block mt-0.5 tabular-nums">
-                    في الانتظار: {queueMetrics.waitingCount}
+                  <span className="text-[10px] sm:text-[11px] text-[#64748B] block mt-0.5">
+                    {queueMetrics.waitingCount === 0
+                      ? "لا يوجد انتظار"
+                      : "مريض منتظر"}
                   </span>
                 </div>
-                <div className="glass-card rounded-2xl p-3.5">
-                  <span className="text-[11px] sm:text-xs text-[#475569] block">
-                    تم فحصهم اليوم
+
+                <div className="glass-card rounded-2xl p-3 sm:p-3.5 text-center sm:text-right flex flex-col justify-between">
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#475569] block">
+                    حالة العيادة
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block">
-                    {queueMetrics.completedCount}
+                  <strong className="font-heading text-sm sm:text-lg font-extrabold text-[#0F172A] flex items-center justify-center sm:justify-start gap-1.5 mt-1 leading-tight">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${statusMeta.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span>{statusMeta.label}</span>
                   </strong>
-                  <span className="text-[10px] text-[#64748B] block mt-0.5 tabular-nums">
-                    إجمالي المسجلين: {queueMetrics.todayTotalRegistered}
+                  <span className="text-[10px] sm:text-[11px] text-[#64748B] block mt-1 tabular-nums">
+                    {lastUpdatedLabel
+                      ? `آخر تحديث: ${lastUpdatedLabel}`
+                      : "تحديث مباشر"}
                   </span>
                 </div>
-                <div className="glass-card rounded-2xl p-3.5">
-                  <span className="text-[11px] sm:text-xs text-[#475569] block">
+
+                <div className="glass-card rounded-2xl p-3 sm:p-3.5 text-center sm:text-right flex flex-col justify-between">
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#475569] block">
                     الانتظار التقديري
                   </span>
-                  <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block">
-                    {queueMetrics.estimatedWaitMinutes} د
+                  <strong
+                    className={`font-heading font-extrabold text-[#0F172A] tabular-nums block mt-0.5 leading-tight ${
+                      queueMetrics.waitingCount === 0 ||
+                      queueMetrics.estimatedWaitMinutes <= 0
+                        ? "text-base sm:text-xl text-[#0D9488]"
+                        : "text-xl sm:text-2xl"
+                    }`}
+                  >
+                    {estimatedWaitText}
                   </strong>
-                  <span className="text-[10px] text-[#64748B] block mt-0.5">
+                  <span className="text-[10px] sm:text-[11px] text-[#64748B] block mt-0.5">
                     {queueMetrics.waitingCount === 0
-                      ? "لا يوجد انتظار حالياً"
+                      ? "متاح الآن"
                       : `لـ ${queueMetrics.waitingCount} منتظر`}
                   </span>
                 </div>
@@ -262,7 +287,7 @@ export default function PatientPortalHomePage() {
                       عداد الدور المباشر
                     </h3>
                     <p className="text-xs text-[#475569]">
-                      محدّث تلقائياً من داخل غرفة الفحص
+                      محدّث تلقائياً حسب طابور اليوم
                     </p>
                   </div>
                   <span
@@ -276,62 +301,49 @@ export default function PatientPortalHomePage() {
                   </span>
                 </div>
 
-                {/* Primary Focal Point: Current Number in Exam Room */}
-                <div className="bg-gradient-to-l from-[#0F172A] to-[#1E293B] text-white rounded-2xl p-5 flex items-center justify-between gap-4 shadow-md">
-                  <div>
-                    <span className="text-xs text-slate-300 block">
-                      الرقم الحالي داخل غرفة الفحص
-                    </span>
-                    <strong className="font-heading text-4xl font-extrabold text-[#5EEAD4] tabular-nums block mt-1">
-                      {queueMetrics.currentExamQueueNumber
-                        ? `#${queueMetrics.currentExamQueueNumber}`
-                        : "لا يوجد حالياً"}
-                    </strong>
-                  </div>
-                  <div className="text-left">
-                    <span className="inline-block px-3 py-1 rounded-xl bg-white/10 text-xs text-white">
-                      غرفة الفحص
-                    </span>
-                    <span className="block text-xs text-slate-300 mt-1.5 tabular-nums">
-                      في الانتظار: {queueMetrics.waitingCount}
-                    </span>
-                  </div>
-                </div>
-
+                {/* Two Balanced Queue Tracker Cards (No Exam Room) */}
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4">
-                    <span className="text-xs text-[#475569] block">
-                      في الانتظار الآن
+                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4 sm:p-5 text-center">
+                    <span className="text-xs font-semibold text-[#475569] block">
+                      في قاعة الانتظار الآن
                     </span>
-                    <strong className="font-heading text-2xl font-extrabold text-[#0F172A] tabular-nums block mt-1">
-                      {queueMetrics.waitingCount}{" "}
-                      <span className="text-sm font-normal text-[#475569]">
-                        مريض
-                      </span>
-                    </strong>
-                    <span className="text-[11px] text-[#0F766E] font-bold block mt-1 tabular-nums">
-                      تم فحص {queueMetrics.completedCount} من أصل{" "}
-                      {queueMetrics.todayTotalRegistered} مسجّل اليوم
-                    </span>
-                  </div>
-
-                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4">
-                    <span className="text-xs text-[#475569] block">
-                      الانتظار التقديري
-                    </span>
-                    <strong className="font-heading text-2xl font-extrabold text-[#0D9488] tabular-nums block mt-1">
-                      {queueMetrics.estimatedWaitMinutes}{" "}
-                      <span className="text-sm font-normal text-[#475569]">
-                        دقيقة
-                      </span>
+                    <strong className="font-heading text-3xl font-extrabold text-[#0F172A] tabular-nums block mt-2">
+                      {queueMetrics.waitingCount}
                     </strong>
                     <span className="text-[11px] text-[#64748B] block mt-1">
                       {queueMetrics.waitingCount === 0
-                        ? "الدخول متاح دون انتظار"
-                        : "حسب عدد المنتظرين اليوم"}
+                        ? "لا يوجد انتظار"
+                        : "مريض في الانتظار"}
+                    </span>
+                  </div>
+
+                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4 sm:p-5 text-center">
+                    <span className="text-xs font-semibold text-[#475569] block">
+                      الانتظار التقديري
+                    </span>
+                    <strong
+                      className={`font-heading font-extrabold text-[#0D9488] tabular-nums block mt-2 leading-tight ${
+                        queueMetrics.waitingCount === 0 ||
+                        queueMetrics.estimatedWaitMinutes <= 0
+                          ? "text-xl sm:text-2xl"
+                          : "text-2xl sm:text-3xl"
+                      }`}
+                    >
+                      {estimatedWaitText}
+                    </strong>
+                    <span className="text-[11px] text-[#64748B] block mt-1">
+                      {queueMetrics.waitingCount === 0
+                        ? "متاح الآن"
+                        : "تقدير تقريبي"}
                     </span>
                   </div>
                 </div>
+
+                {lastUpdatedLabel && (
+                  <p className="text-[11px] font-semibold text-[#64748B] text-center tabular-nums">
+                    آخر تحديث للأرقام: {lastUpdatedLabel}
+                  </p>
+                )}
 
                 <Link
                   href="/my-appointments"
