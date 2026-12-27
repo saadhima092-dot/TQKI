@@ -62,7 +62,9 @@ export const metadata: Metadata = {
     follow: true,
   },
   verification: {
-    google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || "",
+    google:
+      process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION ||
+      "Nsf9OfHWl4gZyX7zWJJ8UKeKcMKo4V2STQfZnDBK7Io",
   },
 };
 
