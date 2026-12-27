@@ -35,6 +35,7 @@ import {
   resetFinanceDataInDb,
   FinanceResetScope,
   setClinicStatusInDb,
+  setLiveQueueOverrideInDb,
   signSessionToken,
   updateClinicSettingsInDb,
   updateDebtMetaInDb,
@@ -226,6 +227,20 @@ export async function POST(req: Request) {
         const status: ClinicStatus =
           raw === "break" || raw === "closed" ? raw : "open";
         result = await setClinicStatusInDb(status);
+        break;
+      }
+
+      case "setLiveQueueOverride": {
+        const waitingCount = Number(body?.waitingCount ?? 0);
+        const estRaw = body?.estimatedWaitMinutes;
+        const estimatedWaitMinutes =
+          estRaw === null || estRaw === undefined || estRaw === ""
+            ? null
+            : Number(estRaw);
+        result = await setLiveQueueOverrideInDb({
+          waitingCount,
+          estimatedWaitMinutes,
+        });
         break;
       }
 
