@@ -328,6 +328,7 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
       patient_name TEXT NOT NULL,
       phone TEXT NOT NULL,
       preferred_date TEXT NOT NULL,
+      preferred_time TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled', 'converted_to_queue')),
       created_at TEXT NOT NULL
@@ -386,6 +387,17 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
   if (!settingsColNames.has("enable_profit_tracking")) {
     await client.execute(
       "ALTER TABLE clinic_settings ADD COLUMN enable_profit_tracking INTEGER NOT NULL DEFAULT 1"
+    );
+  }
+
+  const apptCols = await qAll<{ name: string }>(
+    client,
+    "PRAGMA table_info(appointment_requests)"
+  );
+  const apptColNames = new Set(apptCols.map((c) => c.name));
+  if (!apptColNames.has("preferred_time")) {
+    await client.execute(
+      "ALTER TABLE appointment_requests ADD COLUMN preferred_time TEXT NOT NULL DEFAULT ''"
     );
   }
 
@@ -1218,34 +1230,138 @@ export async function getVisitsForDate(date: string): Promise<VisitRecord[]> {
   });
 }
 
+export interface LiveQueueOverride {
+  date: string;
+  waitingCount: number;
+  estimatedWaitMinutes: number | null;
+  updatedAt: string;
+}
+
+export async function getLiveQueueOverrideInDb(): Promise<LiveQueueOverride | null> {
+  const db = await ensureDb();
+  const row = await qGet<{ value_json: string; updated_at: string }>(
+    db,
+    "SELECT value_json, updated_at FROM clinic_settings WHERE key = 'live_queue_override'"
+  );
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<LiveQueueOverride>;
+    if (!parsed.date || typeof parsed.waitingCount !== "number") return null;
+    return {
+      date: String(parsed.date),
+      waitingCount: Math.max(0, Math.round(parsed.waitingCount)),
+      estimatedWaitMinutes:
+        parsed.estimatedWaitMinutes === null ||
+        parsed.estimatedWaitMinutes === undefined
+          ? null
+          : Math.max(0, Math.round(Number(parsed.estimatedWaitMinutes))),
+      updatedAt: String(parsed.updatedAt || row.updated_at),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function setLiveQueueOverrideInDb(input: {
+  waitingCount: number;
+  estimatedWaitMinutes?: number | null;
+}): Promise<LiveQueueOverride> {
+  const db = await ensureDb();
+  const today = getTodayServerISO();
+  const nowIso = new Date().toISOString();
+  const waitingCount = Math.max(0, Math.min(500, Math.round(Number(input.waitingCount) || 0)));
+  const estimatedWaitMinutes =
+    input.estimatedWaitMinutes === null || input.estimatedWaitMinutes === undefined
+      ? null
+      : Math.max(0, Math.min(1440, Math.round(Number(input.estimatedWaitMinutes) || 0)));
+
+  const override: LiveQueueOverride = {
+    date: today,
+    waitingCount,
+    estimatedWaitMinutes,
+    updatedAt: nowIso,
+  };
+
+  await qRun(
+    db,
+    "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('live_queue_override', ?, 1, ?)",
+    [JSON.stringify(override), nowIso]
+  );
+
+  return override;
+}
+
 export async function getLiveQueueMetrics(
   date = getTodayServerISO()
 ): Promise<LiveQueueMetrics> {
   const db = await ensureDb();
-  const settings = await getClinicSettings();
-
-  const rows = await qAll<{
-    id: string;
-    queue_number: number;
-    status: QueueStatus;
-  }>(
-    db,
-    "SELECT id, queue_number, status FROM visits WHERE visit_date = ? AND status != 'ملغى' AND is_manual_debt = 0 ORDER BY sort_order ASC, queue_number ASC",
-    [date]
-  );
+  const [settings, override, settingsMeta, rows] = await Promise.all([
+    getClinicSettings(),
+    getLiveQueueOverrideInDb(),
+    qGet<{ updated_at: string }>(
+      db,
+      "SELECT updated_at FROM clinic_settings WHERE key = 'general'"
+    ),
+    qAll<{
+      id: string;
+      queue_number: number;
+      status: QueueStatus;
+      updated_at: string;
+    }>(
+      db,
+      "SELECT id, queue_number, status, updated_at FROM visits WHERE visit_date = ? AND status != 'ملغى' AND is_manual_debt = 0 ORDER BY sort_order ASC, queue_number ASC",
+      [date]
+    ),
+  ]);
 
   const inExam = rows.find((r) => r.status === "داخل الفحص") ?? null;
   const waiting = rows.filter((r) => r.status === "في الانتظار");
   const completed = rows.filter((r) => r.status === "تم الفحص");
+
+  const hasTodayOverride = Boolean(override && override.date === date);
+  const waitingCount = hasTodayOverride
+    ? override!.waitingCount
+    : waiting.length;
+  const estimatedWaitMinutes = hasTodayOverride
+    ? override!.estimatedWaitMinutes !== null
+      ? override!.estimatedWaitMinutes
+      : waitingCount * settings.avgMinutesPerVisit
+    : waitingCount * settings.avgMinutesPerVisit;
+
+  const latestVisitUpdated = rows.reduce<string | null>((latest, r) => {
+    const ts = r.updated_at ? String(r.updated_at) : null;
+    if (!ts) return latest;
+    if (!latest || ts > latest) return ts;
+    return latest;
+  }, null);
+
+  let lastUpdatedAt: string | null = hasTodayOverride ? override!.updatedAt : null;
+  if (!lastUpdatedAt) {
+    lastUpdatedAt = latestVisitUpdated;
+  }
+  if (
+    settingsMeta?.updated_at &&
+    (!lastUpdatedAt || settingsMeta.updated_at > lastUpdatedAt)
+  ) {
+    lastUpdatedAt = String(settingsMeta.updated_at);
+  }
+  if (!lastUpdatedAt) {
+    lastUpdatedAt = new Date().toISOString();
+  }
 
   return {
     clinicStatus: settings.clinicStatus,
     todayTotalRegistered: rows.length,
     currentExamQueueNumber: inExam ? Number(inExam.queue_number) : null,
     currentExamVisitId: inExam ? String(inExam.id) : null,
-    waitingCount: waiting.length,
+    waitingCount,
     completedCount: completed.length,
-    estimatedWaitMinutes: waiting.length * settings.avgMinutesPerVisit,
+    estimatedWaitMinutes,
+    lastUpdatedAt,
+    isManualOverride: hasTodayOverride,
+    manualEstimatedWaitMinutes: hasTodayOverride
+      ? override!.estimatedWaitMinutes
+      : null,
   };
 }
 
@@ -1257,7 +1373,13 @@ export async function getPublicPayload(): Promise<PublicClinicPayload> {
   ]);
   return {
     clinicSettings,
-    queueMetrics,
+    // Do not expose exam room number/status or completed count to public visitors
+    queueMetrics: {
+      ...queueMetrics,
+      currentExamQueueNumber: null,
+      currentExamVisitId: null,
+      completedCount: 0,
+    },
     serverDate: today,
   };
 }
@@ -2856,6 +2978,7 @@ function mapAppointmentRequestRow(r: {
   patient_name: string;
   phone: string;
   preferred_date: string;
+  preferred_time?: string | null;
   notes: string;
   status: string;
   created_at: string;
@@ -2871,6 +2994,7 @@ function mapAppointmentRequestRow(r: {
     patientName: String(r.patient_name),
     phone: String(r.phone),
     preferredDate: String(r.preferred_date),
+    preferredTime: String(r.preferred_time ?? ""),
     notes: String(r.notes ?? ""),
     status,
     createdAt: String(r.created_at),
@@ -2886,12 +3010,13 @@ export async function getAppointmentRequestsInDb(): Promise<
     patient_name: string;
     phone: string;
     preferred_date: string;
+    preferred_time: string;
     notes: string;
     status: string;
     created_at: string;
   }>(
     db,
-    `SELECT id, patient_name, phone, preferred_date, notes, status, created_at
+    `SELECT id, patient_name, phone, preferred_date, preferred_time, notes, status, created_at
      FROM appointment_requests
      ORDER BY
        CASE status
@@ -2909,11 +3034,13 @@ export async function createAppointmentRequestInDb(input: {
   patientName: string;
   phone: string;
   preferredDate: string;
+  preferredTime: string;
   notes?: string;
 }): Promise<AppointmentRequestRecord> {
   const patientName = input.patientName.trim();
   const phone = input.phone.trim();
   const preferredDate = input.preferredDate.trim();
+  const preferredTime = input.preferredTime.trim();
   const notes = (input.notes ?? "").trim();
 
   if (!patientName || patientName.length < 2) {
@@ -2925,6 +3052,9 @@ export async function createAppointmentRequestInDb(input: {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(preferredDate)) {
     throw new Error("يرجى اختيار اليوم المفضل للموعد.");
   }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(preferredTime)) {
+    throw new Error("يرجى اختيار الوقت المفضل للموعد.");
+  }
 
   const db = await ensureDb();
   const id = `rdv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -2933,9 +3063,9 @@ export async function createAppointmentRequestInDb(input: {
   await qRun(
     db,
     `INSERT INTO appointment_requests (
-      id, patient_name, phone, preferred_date, notes, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
-    [id, patientName, phone, preferredDate, notes, nowIso]
+      id, patient_name, phone, preferred_date, preferred_time, notes, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [id, patientName, phone, preferredDate, preferredTime, notes, nowIso]
   );
 
   return {
@@ -2943,6 +3073,7 @@ export async function createAppointmentRequestInDb(input: {
     patientName,
     phone,
     preferredDate,
+    preferredTime,
     notes,
     status: "pending",
     createdAt: nowIso,
@@ -2972,12 +3103,13 @@ export async function updateAppointmentRequestStatusInDb(
     patient_name: string;
     phone: string;
     preferred_date: string;
+    preferred_time: string;
     notes: string;
     status: string;
     created_at: string;
   }>(
     db,
-    "SELECT id, patient_name, phone, preferred_date, notes, status, created_at FROM appointment_requests WHERE id = ?",
+    "SELECT id, patient_name, phone, preferred_date, preferred_time, notes, status, created_at FROM appointment_requests WHERE id = ?",
     [id]
   );
   return mapAppointmentRequestRow(updated!);
@@ -3006,12 +3138,13 @@ export async function convertAppointmentRequestToQueueInDb(
       patient_name: string;
       phone: string;
       preferred_date: string;
+      preferred_time: string;
       notes: string;
       status: string;
       created_at: string;
     }>(
       tx,
-      "SELECT id, patient_name, phone, preferred_date, notes, status, created_at FROM appointment_requests WHERE id = ?",
+      "SELECT id, patient_name, phone, preferred_date, preferred_time, notes, status, created_at FROM appointment_requests WHERE id = ?",
       [id]
     );
     if (!reqRow) {

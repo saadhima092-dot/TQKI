@@ -227,6 +227,7 @@ export interface AppointmentRequestRecord {
   patientName: string;
   phone: string;
   preferredDate: string;
+  preferredTime: string;
   notes: string;
   status: AppointmentRequestStatus;
   createdAt: string;
@@ -251,6 +252,9 @@ export interface LiveQueueMetrics {
   waitingCount: number;
   completedCount: number;
   estimatedWaitMinutes: number;
+  lastUpdatedAt: string | null;
+  isManualOverride?: boolean;
+  manualEstimatedWaitMinutes?: number | null;
 }
 
 export interface PublicClinicPayload {

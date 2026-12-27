@@ -234,6 +234,34 @@ export function getTodayISO(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function formatEstimatedWaitAR(
+  minutes: number,
+  waitingCount: number
+): string {
+  if (waitingCount <= 0 || minutes <= 0) {
+    return "بدون انتظار";
+  }
+  return `${Math.round(minutes)} دقيقة`;
+}
+
+export function formatLastUpdatedTimeDZ(
+  iso: string | null | undefined
+): string {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Algiers",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return "";
+  }
+}
+
 export function getClinicStatusMeta(status: ClinicSettings["clinicStatus"]) {
   switch (status) {
     case "open":

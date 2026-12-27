@@ -76,6 +76,10 @@ interface ClinicContextValue {
   setClinicStatus: (
     status: ClinicStatus
   ) => Promise<{ ok: boolean; error?: string }>;
+  setLiveQueueOverride: (input: {
+    waitingCount: number;
+    estimatedWaitMinutes?: number | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
   addVisit: (input: {
     patientId?: string;
     patientName: string;
@@ -203,6 +207,7 @@ interface ClinicContextValue {
     patientName: string;
     phone: string;
     preferredDate: string;
+    preferredTime: string;
     notes?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   updateAppointmentRequest: (
@@ -222,6 +227,7 @@ const DEFAULT_QUEUE_METRICS: LiveQueueMetrics = {
   waitingCount: 0,
   completedCount: 0,
   estimatedWaitMinutes: 0,
+  lastUpdatedAt: null,
 };
 
 const ClinicContext = createContext<ClinicContextValue | null>(null);
@@ -433,6 +439,12 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     [mutateClinic]
   );
 
+  const setLiveQueueOverride = useCallback(
+    (input: { waitingCount: number; estimatedWaitMinutes?: number | null }) =>
+      mutateClinic({ action: "setLiveQueueOverride", ...input }),
+    [mutateClinic]
+  );
+
   const addVisit = useCallback(
     (input: {
       patientId?: string;
@@ -624,6 +636,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       patientName: string;
       phone: string;
       preferredDate: string;
+      preferredTime: string;
       notes?: string;
     }): Promise<{ ok: boolean; error?: string }> => {
       try {
@@ -728,6 +741,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         signOutStaff,
         mutateClinic,
         setClinicStatus,
+        setLiveQueueOverride,
         addVisit,
         confirmCheckoutPayment,
         updateVisitStatus,
