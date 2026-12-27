@@ -5,6 +5,35 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
 import { LUXURY_EASE } from "./MotionPrimitives";
 
+const PREFERRED_TIME_SLOTS: Array<{ value: string; label: string }> = [
+  { value: "08:00", label: "08:00 صباحاً" },
+  { value: "08:30", label: "08:30 صباحاً" },
+  { value: "09:00", label: "09:00 صباحاً" },
+  { value: "09:30", label: "09:30 صباحاً" },
+  { value: "10:00", label: "10:00 صباحاً" },
+  { value: "10:30", label: "10:30 صباحاً" },
+  { value: "11:00", label: "11:00 صباحاً" },
+  { value: "11:30", label: "11:30 صباحاً" },
+  { value: "12:00", label: "12:00 ظهراً" },
+  { value: "12:30", label: "12:30 ظهراً" },
+  { value: "13:00", label: "13:00 مساءً" },
+  { value: "13:30", label: "13:30 مساءً" },
+  { value: "14:00", label: "14:00 مساءً" },
+  { value: "14:30", label: "14:30 مساءً" },
+  { value: "15:00", label: "15:00 مساءً" },
+  { value: "15:30", label: "15:30 مساءً" },
+  { value: "16:00", label: "16:00 مساءً" },
+  { value: "16:30", label: "16:30 مساءً" },
+  { value: "17:00", label: "17:00 مساءً" },
+  { value: "17:30", label: "17:30 مساءً" },
+  { value: "18:00", label: "18:00 مساءً" },
+  { value: "18:30", label: "18:30 مساءً" },
+  { value: "19:00", label: "19:00 مساءً" },
+  { value: "19:30", label: "19:30 مساءً" },
+  { value: "20:00", label: "20:00 مساءً" },
+  { value: "20:30", label: "20:30 مساءً" },
+];
+
 export function AppointmentRequestModal() {
   const {
     isRequestModalOpen,
@@ -17,6 +46,7 @@ export function AppointmentRequestModal() {
   const [patientName, setPatientName] = useState("");
   const [phone, setPhone] = useState("");
   const [preferredDate, setPreferredDate] = useState("");
+  const [preferredTime, setPreferredTime] = useState("");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -24,6 +54,7 @@ export function AppointmentRequestModal() {
     patientName: string;
     phone: string;
     preferredDate: string;
+    preferredTime: string;
   } | null>(null);
 
   const minDate =
@@ -53,6 +84,7 @@ export function AppointmentRequestModal() {
       setPatientName("");
       setPhone("");
       setPreferredDate("");
+      setPreferredTime("");
       setNotes("");
     }, 220);
   };
@@ -72,12 +104,17 @@ export function AppointmentRequestModal() {
       setErrorMsg("يرجى اختيار اليوم المفضل للموعد.");
       return;
     }
+    if (!preferredTime) {
+      setErrorMsg("يرجى اختيار الوقت المفضل للموعد.");
+      return;
+    }
 
     setSubmitting(true);
     const res = await submitAppointmentRequest({
       patientName: patientName.trim(),
       phone: phone.trim(),
       preferredDate,
+      preferredTime,
       notes: notes.trim(),
     });
     setSubmitting(false);
@@ -91,6 +128,7 @@ export function AppointmentRequestModal() {
       patientName: patientName.trim(),
       phone: phone.trim(),
       preferredDate,
+      preferredTime,
     });
   };
 
@@ -167,6 +205,10 @@ export function AppointmentRequestModal() {
                       استلام طلبك ليوم{" "}
                       <strong dir="ltr" className="tabular-nums text-[#0F172A]">
                         {submittedInfo.preferredDate}
+                      </strong>{" "}
+                      الساعة{" "}
+                      <strong dir="ltr" className="tabular-nums text-[#0F172A]">
+                        {submittedInfo.preferredTime}
                       </strong>
                       ، وستتصل بك السكرتيرة على الرقم{" "}
                       <strong dir="ltr" className="tabular-nums text-[#0F172A]">
@@ -235,23 +277,49 @@ export function AppointmentRequestModal() {
                     />
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="rdv-date"
-                      className="block text-xs font-bold text-[#334155] mb-1.5"
-                    >
-                      اليوم المفضل للموعد{" "}
-                      <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      id="rdv-date"
-                      type="date"
-                      required
-                      min={minDate}
-                      value={preferredDate}
-                      onChange={(e) => setPreferredDate(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label
+                        htmlFor="rdv-date"
+                        className="block text-xs font-bold text-[#334155] mb-1.5"
+                      >
+                        اليوم المفضل للموعد{" "}
+                        <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        id="rdv-date"
+                        type="date"
+                        required
+                        min={minDate}
+                        value={preferredDate}
+                        onChange={(e) => setPreferredDate(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="rdv-time"
+                        className="block text-xs font-bold text-[#334155] mb-1.5"
+                      >
+                        الوقت المفضل للموعد{" "}
+                        <span className="text-rose-500">*</span>
+                      </label>
+                      <select
+                        id="rdv-time"
+                        required
+                        value={preferredTime}
+                        onChange={(e) => setPreferredTime(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 cursor-pointer"
+                      >
+                        <option value="">اختر الوقت المناسب</option>
+                        {PREFERRED_TIME_SLOTS.map((slot) => (
+                          <option key={slot.value} value={slot.value}>
+                            {slot.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   <div>
