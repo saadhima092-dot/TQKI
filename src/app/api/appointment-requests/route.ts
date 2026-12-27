@@ -58,6 +58,7 @@ export async function POST(req: Request) {
       patientName: String(body?.patientName ?? ""),
       phone: String(body?.phone ?? ""),
       preferredDate: String(body?.preferredDate ?? ""),
+      preferredTime: String(body?.preferredTime ?? ""),
       notes: String(body?.notes ?? ""),
     });
     return NextResponse.json({ ok: true, request }, { status: 201 });
