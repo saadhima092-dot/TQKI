@@ -158,14 +158,28 @@ export function AppointmentRequestsTab() {
     setRefreshing(false);
   };
 
-  const buildWhatsappHref = (phone: string, patientName: string) => {
-    const digits = phone.replace(/\D/g, "");
+  const buildConfirmWhatsappHref = (req: AppointmentRequestRecord) => {
+    const digits = req.phone.replace(/\D/g, "");
     const intl = digits.startsWith("0")
       ? `213${digits.slice(1)}`
       : digits.startsWith("213")
         ? digits
         : `213${digits}`;
-    const msg = `السلام عليكم ${patientName}، نتواصل معكم من عيادة د. عمار فلاح لطب وجراحة العظام بخصوص طلب موعدكم.`;
+    const timePart = req.preferredTime
+      ? ` على الساعة ${req.preferredTime}`
+      : "";
+    const msg = `السلام عليكم ${req.patientName}، تم تأكيد موعدك في عيادة د. عمار فلاح يوم ${req.preferredDate}${timePart}. نرحب بك.`;
+    return `https://wa.me/${intl}?text=${encodeURIComponent(msg)}`;
+  };
+
+  const buildTurnSoonWhatsappHref = (req: AppointmentRequestRecord) => {
+    const digits = req.phone.replace(/\D/g, "");
+    const intl = digits.startsWith("0")
+      ? `213${digits.slice(1)}`
+      : digits.startsWith("213")
+        ? digits
+        : `213${digits}`;
+    const msg = `السلام عليكم ${req.patientName}، دورك اقترب في عيادة د. عمار فلاح، يرجى الحضور قريباً إلى العيادة.`;
     return `https://wa.me/${intl}?text=${encodeURIComponent(msg)}`;
   };
 
@@ -323,7 +337,7 @@ export function AppointmentRequestsTab() {
                         </div>
                       </td>
                       <td className="py-3.5 px-3">
-                        <div className="flex flex-col items-start gap-1">
+                        <div className="flex flex-col items-start gap-1.5">
                           <a
                             href={`tel:${req.phone.replace(/\s+/g, "")}`}
                             dir="ltr"
@@ -331,14 +345,26 @@ export function AppointmentRequestsTab() {
                           >
                             {req.phone}
                           </a>
-                          <a
-                            href={buildWhatsappHref(req.phone, req.patientName)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[11px] font-bold text-[#16A34A] hover:underline"
-                          >
-                            رسالة واتساب ↗
-                          </a>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <a
+                              href={buildConfirmWhatsappHref(req)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#DCFCE7] hover:bg-[#16A34A] text-[#166534] hover:text-white border border-[#86EFAC] text-[11px] font-bold transition"
+                              title="إرسال رسالة تأكيد الموعد عبر واتساب"
+                            >
+                              <span>تأكيد عبر واتساب</span>
+                            </a>
+                            <a
+                              href={buildTurnSoonWhatsappHref(req)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-500 text-amber-800 hover:text-white border border-amber-300 text-[11px] font-bold transition"
+                              title="إرسال تنبيه باقتراب الدور عبر واتساب"
+                            >
+                              <span>اقترب دورك</span>
+                            </a>
+                          </div>
                         </div>
                       </td>
                       <td className="py-3.5 px-3">
