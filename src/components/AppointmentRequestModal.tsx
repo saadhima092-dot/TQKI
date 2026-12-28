@@ -1,38 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
+import {
+  formatPreferredTimeLabel,
+  getAvailablePreferredTimeSlots,
+  getNowAlgiersDateAndMinutes,
+} from "@/lib/seed-data";
 import { LUXURY_EASE } from "./MotionPrimitives";
-
-const PREFERRED_TIME_SLOTS: Array<{ value: string; label: string }> = [
-  { value: "08:00", label: "08:00 صباحاً" },
-  { value: "08:30", label: "08:30 صباحاً" },
-  { value: "09:00", label: "09:00 صباحاً" },
-  { value: "09:30", label: "09:30 صباحاً" },
-  { value: "10:00", label: "10:00 صباحاً" },
-  { value: "10:30", label: "10:30 صباحاً" },
-  { value: "11:00", label: "11:00 صباحاً" },
-  { value: "11:30", label: "11:30 صباحاً" },
-  { value: "12:00", label: "12:00 ظهراً" },
-  { value: "12:30", label: "12:30 ظهراً" },
-  { value: "13:00", label: "13:00 مساءً" },
-  { value: "13:30", label: "13:30 مساءً" },
-  { value: "14:00", label: "14:00 مساءً" },
-  { value: "14:30", label: "14:30 مساءً" },
-  { value: "15:00", label: "15:00 مساءً" },
-  { value: "15:30", label: "15:30 مساءً" },
-  { value: "16:00", label: "16:00 مساءً" },
-  { value: "16:30", label: "16:30 مساءً" },
-  { value: "17:00", label: "17:00 مساءً" },
-  { value: "17:30", label: "17:30 مساءً" },
-  { value: "18:00", label: "18:00 مساءً" },
-  { value: "18:30", label: "18:30 مساءً" },
-  { value: "19:00", label: "19:00 مساءً" },
-  { value: "19:30", label: "19:30 مساءً" },
-  { value: "20:00", label: "20:00 مساءً" },
-  { value: "20:30", label: "20:30 مساءً" },
-];
 
 export function AppointmentRequestModal() {
   const {
@@ -50,6 +26,7 @@ export function AppointmentRequestModal() {
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [submittedInfo, setSubmittedInfo] = useState<{
     patientName: string;
     phone: string;
@@ -57,10 +34,41 @@ export function AppointmentRequestModal() {
     preferredTime: string;
   } | null>(null);
 
-  const minDate =
-    serverDate && /^\d{4}-\d{2}-\d{2}$/.test(serverDate)
+  const algiersAvailability = useMemo(() => {
+    void nowTick;
+    return getAvailablePreferredTimeSlots(preferredDate);
+  }, [preferredDate, nowTick]);
+
+  const minDate = useMemo(() => {
+    void nowTick;
+    if (typeof window !== "undefined") {
+      return getNowAlgiersDateAndMinutes().dateISO;
+    }
+    return serverDate && /^\d{4}-\d{2}-\d{2}$/.test(serverDate)
       ? serverDate
       : undefined;
+  }, [nowTick, serverDate]);
+
+  const effectivePreferredTime = useMemo(() => {
+    if (!preferredTime) return "";
+    return algiersAvailability.slots.some((s) => s.value === preferredTime)
+      ? preferredTime
+      : "";
+  }, [algiersAvailability.slots, preferredTime]);
+
+  useEffect(() => {
+    if (!isRequestModalOpen) return;
+    const initTimer = window.setTimeout(() => {
+      setNowTick(Date.now());
+    }, 0);
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 30000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(timer);
+    };
+  }, [isRequestModalOpen]);
 
   useEffect(() => {
     if (!isRequestModalOpen) return;
@@ -104,8 +112,23 @@ export function AppointmentRequestModal() {
       setErrorMsg("يرجى اختيار اليوم المفضل للموعد.");
       return;
     }
-    if (!preferredTime) {
-      setErrorMsg("يرجى اختيار الوقت المفضل للموعد.");
+    const freshAvailability = getAvailablePreferredTimeSlots(preferredDate);
+    if (freshAvailability.isPastDay) {
+      setErrorMsg("لا يمكن اختيار يوم قد مضى، يرجى اختيار اليوم أو يوم قادم.");
+      return;
+    }
+    if (freshAvailability.isToday && freshAvailability.dayEnded) {
+      setErrorMsg("انتهت أوقات الحجز لهذا اليوم، يرجى اختيار يوم آخر.");
+      return;
+    }
+    if (
+      !effectivePreferredTime ||
+      !freshAvailability.slots.some((s) => s.value === effectivePreferredTime)
+    ) {
+      setPreferredTime("");
+      setErrorMsg(
+        "الوقت المختار لم يعد متاحاً، يرجى اختيار وقت قادم من القائمة."
+      );
       return;
     }
 
@@ -114,7 +137,7 @@ export function AppointmentRequestModal() {
       patientName: patientName.trim(),
       phone: phone.trim(),
       preferredDate,
-      preferredTime,
+      preferredTime: effectivePreferredTime,
       notes: notes.trim(),
     });
     setSubmitting(false);
@@ -128,7 +151,7 @@ export function AppointmentRequestModal() {
       patientName: patientName.trim(),
       phone: phone.trim(),
       preferredDate,
-      preferredTime,
+      preferredTime: effectivePreferredTime,
     });
   };
 
@@ -207,8 +230,8 @@ export function AppointmentRequestModal() {
                         {submittedInfo.preferredDate}
                       </strong>{" "}
                       الساعة{" "}
-                      <strong dir="ltr" className="tabular-nums text-[#0F172A]">
-                        {submittedInfo.preferredTime}
+                      <strong className="tabular-nums text-[#0F172A]">
+                        {formatPreferredTimeLabel(submittedInfo.preferredTime)}
                       </strong>
                       ، وستتصل بك السكرتيرة على الرقم{" "}
                       <strong dir="ltr" className="tabular-nums text-[#0F172A]">
@@ -292,7 +315,22 @@ export function AppointmentRequestModal() {
                         required
                         min={minDate}
                         value={preferredDate}
-                        onChange={(e) => setPreferredDate(e.target.value)}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          setPreferredDate(nextDate);
+                          setNowTick(Date.now());
+                          setErrorMsg(null);
+                          const nextAvail =
+                            getAvailablePreferredTimeSlots(nextDate);
+                          if (
+                            preferredTime &&
+                            !nextAvail.slots.some(
+                              (s) => s.value === preferredTime
+                            )
+                          ) {
+                            setPreferredTime("");
+                          }
+                        }}
                         className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
                       />
                     </div>
@@ -308,12 +346,22 @@ export function AppointmentRequestModal() {
                       <select
                         id="rdv-time"
                         required
-                        value={preferredTime}
+                        disabled={
+                          algiersAvailability.isPastDay ||
+                          algiersAvailability.dayEnded
+                        }
+                        value={effectivePreferredTime}
                         onChange={(e) => setPreferredTime(e.target.value)}
-                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 cursor-pointer"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-[#0F172A] tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 cursor-pointer disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                       >
-                        <option value="">اختر الوقت المناسب</option>
-                        {PREFERRED_TIME_SLOTS.map((slot) => (
+                        <option value="">
+                          {algiersAvailability.isPastDay
+                            ? "يوم غير متاح"
+                            : algiersAvailability.dayEnded
+                              ? "لا توجد أوقات متبقية اليوم"
+                              : "اختر الوقت المناسب"}
+                        </option>
+                        {algiersAvailability.slots.map((slot) => (
                           <option key={slot.value} value={slot.value}>
                             {slot.label}
                           </option>
@@ -321,6 +369,25 @@ export function AppointmentRequestModal() {
                       </select>
                     </div>
                   </div>
+
+                  {algiersAvailability.isPastDay && (
+                    <div
+                      role="alert"
+                      className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700"
+                    >
+                      لا يمكن اختيار يوم قد مضى، يرجى اختيار اليوم أو يوم قادم.
+                    </div>
+                  )}
+
+                  {algiersAvailability.isToday &&
+                    algiersAvailability.dayEnded && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs font-bold text-amber-800"
+                      >
+                        انتهت أوقات الحجز لهذا اليوم، يرجى اختيار يوم آخر.
+                      </div>
+                    )}
 
                   <div>
                     <label
@@ -349,8 +416,12 @@ export function AppointmentRequestModal() {
 
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className="w-full rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white font-heading font-bold py-3.5 text-sm shadow-lg shadow-[#0D9488]/25 transition cursor-pointer"
+                    disabled={
+                      submitting ||
+                      algiersAvailability.isPastDay ||
+                      algiersAvailability.dayEnded
+                    }
+                    className="w-full rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 disabled:cursor-not-allowed text-white font-heading font-bold py-3.5 text-sm shadow-lg shadow-[#0D9488]/25 transition cursor-pointer"
                   >
                     {submitting ? "جارٍ إرسال الطلب..." : "إرسال طلب الموعد"}
                   </button>
