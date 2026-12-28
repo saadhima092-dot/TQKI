@@ -32,7 +32,10 @@ import {
 } from "./types";
 import {
   DEFAULT_CLINIC_SETTINGS,
+  PREFERRED_TIME_SLOT_VALUES,
   formatMonthLabelDZ,
+  getNowAlgiersDateAndMinutes,
+  timeSlotToMinutes,
   INITIAL_SERVICES,
   maskPatientName,
   normalizePhoneDigits,
@@ -518,6 +521,42 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
       await qRun(
         client,
         "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('settings_landline_2026', 'true', 1, ?)",
+        [nowIso]
+      );
+    }
+
+    // Ensure official working hours (09:00 - 18:00) are updated cleanly for existing DBs
+    const hoursInitRow = await qGet<{ value_json: string }>(
+      client,
+      "SELECT value_json FROM clinic_settings WHERE key = 'settings_hours_09_18_2026'"
+    );
+    if (!hoursInitRow) {
+      const nowIso = new Date().toISOString();
+      const curRow = await qGet<{ value_json: string }>(
+        client,
+        "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+      );
+      if (curRow) {
+        const cur = JSON.parse(curRow.value_json) as Partial<ClinicSettings>;
+        const updated: ClinicSettings = {
+          ...DEFAULT_CLINIC_SETTINGS,
+          ...cur,
+          workingHoursWeekdays: DEFAULT_CLINIC_SETTINGS.workingHoursWeekdays,
+          workingHoursFriday: DEFAULT_CLINIC_SETTINGS.workingHoursFriday,
+        };
+        await qRun(
+          client,
+          "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('general', ?, ?, ?)",
+          [
+            JSON.stringify(updated),
+            updated.enableProfitTracking !== false ? 1 : 0,
+            nowIso,
+          ]
+        );
+      }
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('settings_hours_09_18_2026', 'true', 1, ?)",
         [nowIso]
       );
     }
@@ -3096,6 +3135,30 @@ export async function createAppointmentRequestInDb(input: {
   }
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(preferredTime)) {
     throw new Error("يرجى اختيار الوقت المفضل للموعد.");
+  }
+  if (!PREFERRED_TIME_SLOT_VALUES.has(preferredTime)) {
+    throw new Error(
+      "الوقت المختار خارج أوقات المواعيد المتاحة (من 09:00 صباحاً حتى 18:00 مساءً)."
+    );
+  }
+
+  const { dateISO: todayAlgiers, minutes: nowMinutesAlgiers } =
+    getNowAlgiersDateAndMinutes();
+  if (preferredDate < todayAlgiers) {
+    throw new Error(
+      "لا يمكن اختيار يوم قد مضى، يرجى اختيار اليوم أو يوم قادم."
+    );
+  }
+  if (preferredDate === todayAlgiers) {
+    const slotMinutes = timeSlotToMinutes(preferredTime);
+    if (slotMinutes <= nowMinutesAlgiers) {
+      if (nowMinutesAlgiers >= 18 * 60) {
+        throw new Error("انتهت أوقات الحجز لهذا اليوم، يرجى اختيار يوم آخر.");
+      }
+      throw new Error(
+        "هذا الوقت قد مضى بالفعل، يرجى اختيار وقت قادم لهذا اليوم أو يوم آخر."
+      );
+    }
   }
 
   const db = await ensureDb();

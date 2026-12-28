@@ -12,7 +12,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   landline: "039 42 65 75",
   whatsappNumber: "213773740488",
   address: "حي لمرارسة، الطريق الرئيسي، قرب فندق زيدان — سطيف",
-  workingHoursWeekdays: "السبت – الخميس: 08:00 صباحاً – 09:00 مساءً",
+  workingHoursWeekdays: "السبت – الخميس: 09:00 صباحاً – 06:00 مساءً",
   workingHoursFriday: "الجمعة: عطلة رسمية (مغلق)",
   googleMapsUrl: "https://maps.app.goo.gl/aznysgqTThGUU8Hn6",
   googleMapsEmbedUrl:
@@ -242,6 +242,130 @@ export function formatEstimatedWaitAR(
     return "بدون انتظار";
   }
   return `${Math.round(minutes)} دقيقة`;
+}
+
+export const PREFERRED_TIME_SLOTS: Array<{ value: string; label: string }> = [
+  { value: "09:00", label: "09:00 صباحاً" },
+  { value: "09:30", label: "09:30 صباحاً" },
+  { value: "10:00", label: "10:00 صباحاً" },
+  { value: "10:30", label: "10:30 صباحاً" },
+  { value: "11:00", label: "11:00 صباحاً" },
+  { value: "11:30", label: "11:30 صباحاً" },
+  { value: "12:00", label: "12:00 ظهراً" },
+  { value: "12:30", label: "12:30 ظهراً" },
+  { value: "13:00", label: "13:00 مساءً" },
+  { value: "13:30", label: "13:30 مساءً" },
+  { value: "14:00", label: "14:00 مساءً" },
+  { value: "14:30", label: "14:30 مساءً" },
+  { value: "15:00", label: "15:00 مساءً" },
+  { value: "15:30", label: "15:30 مساءً" },
+  { value: "16:00", label: "16:00 مساءً" },
+  { value: "16:30", label: "16:30 مساءً" },
+  { value: "17:00", label: "17:00 مساءً" },
+  { value: "17:30", label: "17:30 مساءً" },
+  { value: "18:00", label: "18:00 مساءً" },
+];
+
+export const PREFERRED_TIME_SLOT_VALUES = new Set(
+  PREFERRED_TIME_SLOTS.map((s) => s.value)
+);
+
+export function formatPreferredTimeLabel(value: string): string {
+  const match = PREFERRED_TIME_SLOTS.find((s) => s.value === value);
+  return match ? match.label : value;
+}
+
+export function timeSlotToMinutes(hhmm: string): number {
+  const [hStr, mStr] = hhmm.split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+  return h * 60 + m;
+}
+
+export function getNowAlgiersDateAndMinutes(now: Date = new Date()): {
+  dateISO: string;
+  minutes: number;
+} {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Algiers",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+
+  const get = (type: string) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  const year = get("year");
+  const month = get("month");
+  const day = get("day");
+  const rawHour = Number(get("hour"));
+  const hour = Number.isFinite(rawHour) ? rawHour % 24 : 0;
+  const rawMin = Number(get("minute"));
+  const minute = Number.isFinite(rawMin) ? rawMin : 0;
+
+  return {
+    dateISO: `${year}-${month}-${day}`,
+    minutes: hour * 60 + minute,
+  };
+}
+
+export function getAvailablePreferredTimeSlots(
+  preferredDate: string,
+  now: Date = new Date()
+): {
+  slots: Array<{ value: string; label: string }>;
+  todayISO: string;
+  isToday: boolean;
+  isPastDay: boolean;
+  dayEnded: boolean;
+} {
+  const { dateISO: todayISO, minutes: nowMinutes } =
+    getNowAlgiersDateAndMinutes(now);
+
+  if (!preferredDate || !/^\d{4}-\d{2}-\d{2}$/.test(preferredDate)) {
+    return {
+      slots: PREFERRED_TIME_SLOTS,
+      todayISO,
+      isToday: false,
+      isPastDay: false,
+      dayEnded: false,
+    };
+  }
+
+  if (preferredDate < todayISO) {
+    return {
+      slots: [],
+      todayISO,
+      isToday: false,
+      isPastDay: true,
+      dayEnded: false,
+    };
+  }
+
+  if (preferredDate === todayISO) {
+    const remaining = PREFERRED_TIME_SLOTS.filter(
+      (slot) => timeSlotToMinutes(slot.value) > nowMinutes
+    );
+    return {
+      slots: remaining,
+      todayISO,
+      isToday: true,
+      isPastDay: false,
+      dayEnded: remaining.length === 0,
+    };
+  }
+
+  return {
+    slots: PREFERRED_TIME_SLOTS,
+    todayISO,
+    isToday: false,
+    isPastDay: false,
+    dayEnded: false,
+  };
 }
 
 export function formatLastUpdatedTimeDZ(
