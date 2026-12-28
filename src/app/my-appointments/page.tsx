@@ -62,6 +62,8 @@ export default function LiveQueueTrackerPage() {
   const whatsappHref = `https://wa.me/${whatsappClean}?text=${encodeURIComponent(
     `السلام عليكم، أود الاستفسار عن حالة موعدي في ${clinicSettings.clinicName}`
   )}`;
+  const landlineDisplay = (clinicSettings.landline || "039 42 65 75").trim();
+  const landlineHref = `tel:${landlineDisplay.replace(/\D/g, "")}`;
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,11 +293,11 @@ export default function LiveQueueTrackerPage() {
         </motion.section>
 
         {/* Contact & Appointment Guidance Buttons */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 max-w-md mx-auto">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 max-w-3xl mx-auto w-full">
           <button
             type="button"
             onClick={openRequestModal}
-            className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition cursor-pointer whitespace-nowrap"
           >
             <span>طلب موعد جديد</span>
           </button>
@@ -303,9 +305,30 @@ export default function LiveQueueTrackerPage() {
             href={whatsappHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition"
+            className="inline-flex items-center justify-center gap-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition whitespace-nowrap"
           >
             <span>تواصل عبر واتساب</span>
+          </a>
+          <a
+            href={landlineHref}
+            className="inline-flex items-center justify-center gap-2 bg-[#334155] hover:bg-[#1E293B] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition whitespace-nowrap"
+          >
+            <svg
+              className="w-4 h-4 shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92Z" />
+            </svg>
+            <span>اتصال بالعيادة:</span>
+            <span dir="ltr" className="tabular-nums shrink-0">
+              {landlineDisplay}
+            </span>
           </a>
         </div>
 
