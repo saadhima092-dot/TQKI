@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 
 const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://docteur-ammar.vercel.app"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://dr-amarfellah.vercel.app"
 ).replace(/\/+$/, "");
 
 export default function sitemap(): MetadataRoute.Sitemap {

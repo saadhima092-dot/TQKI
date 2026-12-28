@@ -18,7 +18,7 @@ const cairo = Cairo({
 });
 
 const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || "https://docteur-ammar.vercel.app"
+  process.env.NEXT_PUBLIC_SITE_URL || "https://dr-amarfellah.vercel.app"
 ).replace(/\/+$/, "");
 
 const SITE_TITLE = "دكتور عمار فلاح | طبيب عمار — طب وجراحة العظام والمنظار (سطيف)";
