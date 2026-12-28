@@ -75,6 +75,20 @@ const physicianJsonLd = {
   alternateName: ["طبيب عمار", "دكتور عمار", "Docteur Ammar"],
   medicalSpecialty: "Orthopedic",
   telephone: "+213773740488",
+  contactPoint: [
+    {
+      "@type": "ContactPoint",
+      telephone: "+213773740488",
+      contactType: "appointments",
+      areaServed: "DZ",
+    },
+    {
+      "@type": "ContactPoint",
+      telephone: "+21339426575",
+      contactType: "customer service",
+      areaServed: "DZ",
+    },
+  ],
   url: SITE_URL,
   image: `${SITE_URL}/images/logo.png`,
   address: {

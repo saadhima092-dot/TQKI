@@ -349,7 +349,7 @@ export default function PatientPortalHomePage() {
                   href="/my-appointments"
                   className="w-full inline-flex items-center justify-between px-4 py-3.5 rounded-2xl bg-[#F8FAFC] hover:bg-white border border-slate-200 text-sm font-bold text-[#0F172A] transition-colors"
                 >
-                  <span>مسجّل اليوم؟ تتبّع دورك برقم الهاتف أو الرقم</span>
+                  <span>حجزت موعداً؟ تحقّق من حالة موعدك برقم الهاتف</span>
                   <span aria-hidden="true">←</span>
                 </Link>
               </FadeSlideCard>
@@ -534,7 +534,7 @@ export default function PatientPortalHomePage() {
                       className="w-full flex items-center justify-between gap-3 bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-lg sm:text-xl font-extrabold px-6 py-4 rounded-2xl transition-colors shadow-md"
                     >
                       <span>اتصل الآن</span>
-                      <span dir="ltr" className="tabular-nums">
+                      <span dir="ltr" className="tabular-nums whitespace-nowrap shrink-0">
                         {clinicSettings.phone}
                       </span>
                     </a>
@@ -546,7 +546,7 @@ export default function PatientPortalHomePage() {
                           className="w-full flex items-center justify-between gap-3 bg-[#0F172A] hover:bg-[#1E293B] text-white font-heading text-lg font-bold px-6 py-4 rounded-2xl transition-colors"
                         >
                           <span>الهاتف الثابت</span>
-                          <span dir="ltr" className="tabular-nums">
+                          <span dir="ltr" className="tabular-nums whitespace-nowrap shrink-0">
                             {clinicSettings.landline}
                           </span>
                         </a>
@@ -556,10 +556,10 @@ export default function PatientPortalHomePage() {
                       href={whatsappHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="w-full flex items-center justify-between gap-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-lg font-extrabold px-6 py-4 rounded-2xl transition-colors shadow-sm"
+                      className="w-full flex items-center justify-between gap-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-base sm:text-lg font-extrabold px-5 sm:px-6 py-4 rounded-2xl transition-colors shadow-sm"
                     >
-                      <span>راسلنا عبر واتساب</span>
-                      <span dir="ltr" className="tabular-nums text-base">
+                      <span className="whitespace-nowrap">راسلنا عبر واتساب</span>
+                      <span dir="ltr" className="tabular-nums text-sm sm:text-base whitespace-nowrap shrink-0">
                         {clinicSettings.phone}
                       </span>
                     </a>
@@ -688,18 +688,34 @@ export default function PatientPortalHomePage() {
                 {clinicSettings.workingHoursWeekdays} •{" "}
                 {clinicSettings.workingHoursFriday}
               </p>
-              <a
-                href={telHref}
-                dir="ltr"
-                className="inline-block text-xs font-bold text-[#5EEAD4] hover:underline tabular-nums"
-              >
-                {clinicSettings.phone}
-              </a>
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1 pt-0.5">
+                <a
+                  href={telHref}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5EEAD4] hover:underline"
+                >
+                  <span>المحمول:</span>
+                  <span dir="ltr" className="tabular-nums">
+                    {clinicSettings.phone}
+                  </span>
+                </a>
+                {clinicSettings.landline &&
+                  clinicSettings.landline !== clinicSettings.phone && (
+                    <a
+                      href={landlineHref}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-200 hover:text-[#5EEAD4] hover:underline"
+                    >
+                      <span>الثابت:</span>
+                      <span dir="ltr" className="tabular-nums">
+                        {clinicSettings.landline}
+                      </span>
+                    </a>
+                  )}
+              </div>
             </div>
           </div>
           <div className="flex items-center gap-6 shrink-0">
             <Link href="/my-appointments" className="hover:text-[#5EEAD4]">
-              تتبع الدور
+              تحقق من موعدك
             </Link>
             <Link
               href="/dashboard"
