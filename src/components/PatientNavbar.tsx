@@ -15,6 +15,7 @@ export function PatientNavbar() {
 
   const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
   const telHref = `tel:${clinicSettings.phone.replace(/\s+/g, "")}`;
+  const landlineHref = `tel:${clinicSettings.landline.replace(/\s+/g, "")}`;
 
   const navLinks = [
     { href: "/", label: "الرئيسية", match: pathname === "/" },
@@ -210,11 +211,23 @@ export function PatientNavbar() {
               href={telHref}
               className="flex items-center justify-between px-4 py-3 rounded-xl bg-[#0D9488] text-white text-sm font-bold"
             >
-              <span>اتصل بالعيادة مباشرة</span>
+              <span>الهاتف المحمول</span>
               <span dir="ltr" className="tabular-nums">
                 {clinicSettings.phone}
               </span>
             </a>
+            {clinicSettings.landline &&
+              clinicSettings.landline !== clinicSettings.phone && (
+                <a
+                  href={landlineHref}
+                  className="flex items-center justify-between px-4 py-3 rounded-xl bg-slate-100 text-[#0F172A] text-sm font-bold"
+                >
+                  <span>الهاتف الثابت (الفيكس)</span>
+                  <span dir="ltr" className="tabular-nums">
+                    {clinicSettings.landline}
+                  </span>
+                </a>
+              )}
           </motion.nav>
         )}
       </AnimatePresence>
