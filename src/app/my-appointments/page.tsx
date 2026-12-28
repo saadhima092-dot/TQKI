@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { PatientNavbar } from "@/components/PatientNavbar";
@@ -11,9 +11,45 @@ import {
   formatLastUpdatedTimeDZ,
   getClinicStatusMeta,
 } from "@/lib/seed-data";
+import {
+  AppointmentRequestStatus,
+  PublicAppointmentStatusItem,
+} from "@/lib/types";
+
+const PUBLIC_STATUS_META: Record<
+  AppointmentRequestStatus,
+  { label: string; badgeClass: string; note: string }
+> = {
+  pending: {
+    label: "قيد المراجعة",
+    badgeClass: "bg-amber-100 text-amber-900 border-amber-300",
+    note: "طلبك مستلم وستتصل بك السكرتيرة قريباً لتأكيد الموعد النهائي.",
+  },
+  confirmed: {
+    label: "مؤكد",
+    badgeClass: "bg-[#CCFBF1] text-[#0F766E] border-[#0D9488]/40",
+    note: "تم تأكيد موعدك في العيادة. نرحب بك في الوقت المحدد.",
+  },
+  converted_to_queue: {
+    label: "مؤكد — تم تسجيل الحضور",
+    badgeClass: "bg-sky-100 text-sky-900 border-sky-300",
+    note: "تم تأكيد حضورك في العيادة. يرجى متابعة النداء داخل قاعة الانتظار.",
+  },
+  cancelled: {
+    label: "ملغى / مرفوض",
+    badgeClass: "bg-rose-100 text-rose-800 border-rose-300",
+    note: "تم إلغاء هذا الطلب. يمكنك تقديم طلب موعد جديد أو التواصل مع العيادة.",
+  },
+};
 
 export default function LiveQueueTrackerPage() {
   const { queueMetrics, clinicSettings, openRequestModal } = useClinic();
+  const [phone, setPhone] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [results, setResults] = useState<PublicAppointmentStatusItem[] | null>(
+    null
+  );
 
   const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
   const lastUpdatedLabel = formatLastUpdatedTimeDZ(queueMetrics.lastUpdatedAt);
@@ -24,8 +60,41 @@ export default function LiveQueueTrackerPage() {
 
   const whatsappClean = clinicSettings.whatsappNumber.replace(/[^\d]/g, "");
   const whatsappHref = `https://wa.me/${whatsappClean}?text=${encodeURIComponent(
-    `السلام عليكم، أود الاستفسار عن حالة دوري في ${clinicSettings.clinicName}`
+    `السلام عليكم، أود الاستفسار عن حالة موعدي في ${clinicSettings.clinicName}`
   )}`;
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const cleaned = phone.trim();
+    if (cleaned.replace(/\D/g, "").length < 8) {
+      setErrorMsg("يرجى إدخال رقم هاتف صحيح (8 أرقام على الأقل).");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/appointment-requests/lookup?phone=${encodeURIComponent(cleaned)}`,
+        { cache: "no-store" }
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        results?: PublicAppointmentStatusItem[];
+      };
+      if (!res.ok || !json.ok) {
+        setResults(null);
+        setErrorMsg(json.error ?? "تعذر التحقق من حالة الموعد حالياً.");
+      } else {
+        setResults(json.results ?? []);
+      }
+    } catch {
+      setErrorMsg("تعذر الاتصال بالخادم، يرجى المحاولة لاحقاً.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -48,12 +117,12 @@ export default function LiveQueueTrackerPage() {
             تتبّع دورك في قاعة الانتظار
           </h1>
           <p className="text-base text-[#475569] max-w-xl mx-auto leading-relaxed">
-            تابع عدد المنتظرين والوقت التقديري في قاعة الانتظار مباشرة قبل
-            حضورك للعيادة.
+            تابع عدد المنتظرين والوقت التقديري في قاعة الانتظار مباشرة، وتحقّق من
+            حالة موعدك المسجل عبر الموقع.
           </p>
         </motion.div>
 
-        {/* Public Live Queue Telemetry Cards */}
+        {/* Public Live Queue Telemetry Cards (Only 2 cards) */}
         <div className="space-y-3 max-w-2xl mx-auto w-full">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="glass-card-strong rounded-3xl p-6 sm:p-7 text-center">
@@ -98,62 +167,147 @@ export default function LiveQueueTrackerPage() {
           )}
         </div>
 
-        {/* Contact & Appointment Guidance Card (replaces search box) */}
-        <motion.div
+        {/* Phone-Only Appointment Status Lookup (NO queue numbers!) */}
+        <motion.section
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.08, ease: LUXURY_EASE }}
-          className="glass-card-strong rounded-3xl p-6 sm:p-8 max-w-2xl mx-auto w-full text-center space-y-5"
+          transition={{ duration: 0.45, delay: 0.06, ease: LUXURY_EASE }}
+          className="glass-card-strong rounded-3xl p-6 sm:p-8 max-w-2xl mx-auto w-full space-y-5"
         >
-          <p className="text-base sm:text-lg font-bold text-[#0F172A] leading-relaxed">
-            للاستفسار عن حالة دورك أو حجز موعد جديد، يمكنك طلب موعد أو التواصل
-            مباشرة مع العيادة.
-          </p>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={openRequestModal}
-              className="inline-flex items-center justify-center gap-2.5 bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-base font-bold px-7 py-3.5 rounded-2xl transition-colors shadow-md shadow-[#0D9488]/25 cursor-pointer"
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                aria-hidden="true"
-              >
-                <rect x="3" y="4" width="18" height="18" rx="2" />
-                <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
-              </svg>
-              <span>طلب موعد</span>
-            </button>
-
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-base font-bold px-7 py-3.5 rounded-2xl transition-colors shadow-md shadow-[#16A34A]/25"
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                aria-hidden="true"
-              >
-                <path
-                  d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              <span>تواصل عبر واتساب</span>
-            </a>
+          <div className="space-y-1.5 text-center sm:text-right">
+            <h2 className="font-heading text-xl sm:text-2xl font-extrabold text-[#0F172A]">
+              تتبّع حالة موعدك
+            </h2>
+            <p className="text-sm text-[#475569] leading-relaxed">
+              إذا قمت بطلب موعد عبر الموقع، أدخل رقم هاتفك لمعرفة حالة طلبك
+              وموعدك المؤكد.
+            </p>
           </div>
-        </motion.div>
+
+          <form onSubmit={handleLookup} className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                id="appointment-phone-lookup"
+                type="tel"
+                dir="ltr"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="05 / 06 / 07 XX XX XX XX"
+                aria-label="رقم الهاتف للاستعلام عن حالة الموعد"
+                className="flex-1 min-h-[54px] px-5 rounded-2xl border border-slate-300 bg-white text-lg font-bold text-[#0F172A] text-left tabular-nums focus:border-[#0D9488] focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="min-h-[54px] px-7 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white font-heading text-base font-bold transition-colors cursor-pointer shrink-0 shadow-sm"
+              >
+                {loading ? "جارٍ التحقق..." : "تحقق من موعدي"}
+              </button>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700"
+              >
+                {errorMsg}
+              </div>
+            )}
+          </form>
+
+          {/* Lookup Results */}
+          {results !== null && (
+            <div className="pt-2 space-y-3">
+              {results.length === 0 ? (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 text-center space-y-4">
+                  <p className="text-sm font-bold text-[#334155] leading-relaxed">
+                    لا يوجد طلب موعد مسجل بهذا الرقم على الموقع. يمكنك طلب موعد
+                    جديد أو التواصل معنا عبر واتساب.
+                  </p>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={openRequestModal}
+                      className="inline-flex items-center justify-center gap-2 bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-sm font-bold px-5 py-2.5 rounded-xl cursor-pointer transition"
+                    >
+                      <span>طلب موعد جديد</span>
+                    </button>
+                    <a
+                      href={whatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-sm font-bold px-5 py-2.5 rounded-xl transition"
+                    >
+                      <span>تواصل عبر واتساب</span>
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                results.map((item) => {
+                  const meta = PUBLIC_STATUS_META[item.status];
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl bg-[#F8FAFC] border border-slate-200 border-r-4 border-r-[#0D9488] p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong className="font-heading text-lg font-extrabold text-[#0F172A]">
+                          {item.patientNameMasked}
+                        </strong>
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full border text-xs font-extrabold ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-[#0F172A]">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200">
+                          <span className="text-xs text-[#64748B]">التاريخ:</span>
+                          <span dir="ltr" className="tabular-nums">
+                            {item.preferredDate}
+                          </span>
+                        </span>
+                        {item.preferredTime && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#CCFBF1]/70 border border-[#0D9488]/25 text-[#0F766E]">
+                            <span className="text-xs">الساعة:</span>
+                            <span dir="ltr" className="tabular-nums">
+                              {item.preferredTime}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-[#475569] leading-relaxed">
+                        {meta.note}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </motion.section>
+
+        {/* Contact & Appointment Guidance Buttons */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={openRequestModal}
+            className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition cursor-pointer"
+          >
+            <span>طلب موعد جديد</span>
+          </button>
+          <a
+            href={whatsappHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-heading text-sm font-bold px-6 py-3 rounded-2xl transition"
+          >
+            <span>تواصل عبر واتساب</span>
+          </a>
+        </div>
 
         <div className="text-center pt-2">
           <Link
@@ -166,8 +320,19 @@ export default function LiveQueueTrackerPage() {
       </main>
 
       <footer className="no-print bg-[#0F172A] text-white py-6 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between text-xs text-slate-300">
-          <span>{clinicSettings.clinicName}</span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>{clinicSettings.clinicName}</span>
+            <span dir="ltr" className="text-[#5EEAD4] font-bold tabular-nums">
+              {clinicSettings.phone}
+            </span>
+            {clinicSettings.landline &&
+              clinicSettings.landline !== clinicSettings.phone && (
+                <span dir="ltr" className="text-slate-300 font-bold tabular-nums">
+                  {clinicSettings.landline}
+                </span>
+              )}
+          </div>
           <Link href="/dashboard" className="text-slate-400 hover:text-[#5EEAD4]">
             دخول الإدارة
           </Link>
