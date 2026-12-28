@@ -18,6 +18,7 @@ import {
   PatientDebtGroup,
   PatientSummary,
   PaymentRecord,
+  PublicAppointmentStatusItem,
   PublicClinicPayload,
   QueueDaysSummary,
   QueueLookupItem,
@@ -476,6 +477,47 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
       await qRun(
         client,
         "INSERT OR REPLACE INTO clinic_settings (key, value_json, updated_at) VALUES ('settings_maps_hours_2026', 'true', ?)",
+        [nowIso]
+      );
+    }
+
+    // Ensure official clinic landline (039 42 65 75) is populated for existing DBs
+    const landlineInitRow = await qGet<{ value_json: string }>(
+      client,
+      "SELECT value_json FROM clinic_settings WHERE key = 'settings_landline_2026'"
+    );
+    if (!landlineInitRow) {
+      const nowIso = new Date().toISOString();
+      const curRow = await qGet<{ value_json: string }>(
+        client,
+        "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+      );
+      if (curRow) {
+        const cur = JSON.parse(curRow.value_json) as Partial<ClinicSettings>;
+        const shouldSet =
+          !cur.landline ||
+          normalizePhoneDigits(cur.landline) ===
+            normalizePhoneDigits(cur.phone || DEFAULT_CLINIC_SETTINGS.phone);
+        if (shouldSet) {
+          const updated: ClinicSettings = {
+            ...DEFAULT_CLINIC_SETTINGS,
+            ...cur,
+            landline: DEFAULT_CLINIC_SETTINGS.landline,
+          };
+          await qRun(
+            client,
+            "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('general', ?, ?, ?)",
+            [
+              JSON.stringify(updated),
+              updated.enableProfitTracking !== false ? 1 : 0,
+              nowIso,
+            ]
+          );
+        }
+      }
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('settings_landline_2026', 'true', 1, ?)",
         [nowIso]
       );
     }
@@ -3118,6 +3160,50 @@ export async function updateAppointmentRequestStatusInDb(
 export async function deleteAppointmentRequestInDb(id: string): Promise<void> {
   const db = await ensureDb();
   await qRun(db, "DELETE FROM appointment_requests WHERE id = ?", [id]);
+}
+
+export async function lookupAppointmentRequestsByPhoneInDb(
+  phone: string
+): Promise<PublicAppointmentStatusItem[]> {
+  const normInput = normalizePhoneDigits(phone).replace(/\D/g, "");
+  if (normInput.length < 8) {
+    throw new Error("يرجى إدخال رقم هاتف صحيح (8 أرقام على الأقل).");
+  }
+
+  const db = await ensureDb();
+  const rows = await qAll<{
+    id: string;
+    patient_name: string;
+    phone: string;
+    preferred_date: string;
+    preferred_time: string;
+    status: string;
+    created_at: string;
+  }>(
+    db,
+    `SELECT id, patient_name, phone, preferred_date, preferred_time, status, created_at
+     FROM appointment_requests
+     ORDER BY created_at DESC`
+  );
+
+  return rows
+    .filter((r) => normalizePhoneDigits(r.phone).replace(/\D/g, "") === normInput)
+    .map((r) => {
+      const status: AppointmentRequestStatus =
+        r.status === "confirmed" ||
+        r.status === "cancelled" ||
+        r.status === "converted_to_queue"
+          ? r.status
+          : "pending";
+      return {
+        id: String(r.id),
+        patientNameMasked: maskPatientName(String(r.patient_name)),
+        preferredDate: String(r.preferred_date),
+        preferredTime: String(r.preferred_time ?? ""),
+        status,
+        createdAt: String(r.created_at),
+      };
+    });
 }
 
 export async function convertAppointmentRequestToQueueInDb(

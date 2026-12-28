@@ -9,7 +9,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   subspecialty: "طب وجراحة العظام والجراحة بالمنظار",
   licenseNumber: "سطيف — حي لمرارسة",
   phone: "0773 74 04 88",
-  landline: "0773 74 04 88",
+  landline: "039 42 65 75",
   whatsappNumber: "213773740488",
   address: "حي لمرارسة، الطريق الرئيسي، قرب فندق زيدان — سطيف",
   workingHoursWeekdays: "السبت – الخميس: 08:00 صباحاً – 09:00 مساءً",

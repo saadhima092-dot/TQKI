@@ -233,6 +233,15 @@ export interface AppointmentRequestRecord {
   createdAt: string;
 }
 
+export interface PublicAppointmentStatusItem {
+  id: string;
+  patientNameMasked: string;
+  preferredDate: string;
+  preferredTime: string;
+  status: AppointmentRequestStatus;
+  createdAt: string;
+}
+
 export interface QueueDayChip {
   date: string;
   count: number;
