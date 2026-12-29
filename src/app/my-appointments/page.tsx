@@ -23,7 +23,7 @@ const PUBLIC_STATUS_META: Record<
   pending: {
     label: "قيد المراجعة",
     badgeClass: "bg-amber-100 text-amber-900 border-amber-300",
-    note: "طلبك مستلم وستتصل بك السكرتيرة قريباً لتأكيد الموعد النهائي.",
+    note: "طلبك مستلم وقيد المراجعة. يرجى متابعة هذه الصفحة لمعرفة حالة تأكيد موعدك (التوقيت تقديري وقد يتغيّر).",
   },
   confirmed: {
     label: "مؤكد",
@@ -116,7 +116,7 @@ export default function LiveQueueTrackerPage() {
             حالة العيادة الآن: {statusMeta.label}
           </span>
           <h1 className="font-heading text-3xl sm:text-4xl font-extrabold text-[#0F172A]">
-            تتبّع دورك في قاعة الانتظار
+            تتبع حالة الموعد
           </h1>
           <p className="text-base text-[#475569] max-w-xl mx-auto leading-relaxed">
             تابع عدد المنتظرين والوقت التقديري في قاعة الانتظار مباشرة، وتحقّق من
