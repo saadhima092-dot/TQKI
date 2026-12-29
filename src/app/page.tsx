@@ -168,9 +168,9 @@ export default function PatientPortalHomePage() {
                 <motion.div whileHover={{ y: -2 }} whileTap={{ scale: 0.98 }}>
                   <Link
                     href="/my-appointments"
-                    className="inline-flex items-center justify-center gap-2 glass-card hover:bg-white text-[#0F172A] font-heading text-base font-bold px-6 py-4 rounded-2xl transition-colors min-h-[54px]"
+                    className="inline-flex items-center justify-center gap-2 glass-card hover:bg-white text-[#0F172A] font-heading text-base font-bold px-6 py-4 rounded-2xl transition-colors min-h-[54px] whitespace-nowrap"
                   >
-                    <span>تتبع دورك الآن</span>
+                    <span>تتبع حالة الموعد</span>
                   </Link>
                 </motion.div>
               </div>
@@ -715,7 +715,7 @@ export default function PatientPortalHomePage() {
           </div>
           <div className="flex items-center gap-6 shrink-0">
             <Link href="/my-appointments" className="hover:text-[#5EEAD4]">
-              تحقق من موعدك
+              تتبع حالة الموعد
             </Link>
             <Link
               href="/dashboard"
