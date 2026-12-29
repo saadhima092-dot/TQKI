@@ -1,16 +1,17 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
 import {
-  formatPreferredTimeLabel,
   getAvailablePreferredTimeSlots,
   getNowAlgiersDateAndMinutes,
 } from "@/lib/seed-data";
 import { LUXURY_EASE } from "./MotionPrimitives";
 
 export function AppointmentRequestModal() {
+  const router = useRouter();
   const {
     isRequestModalOpen,
     closeRequestModal,
@@ -188,7 +189,7 @@ export function AppointmentRequestModal() {
                   طلب موعد (Demande de RDV)
                 </h2>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  {clinicSettings.doctorName} — ستتصل بك السكرتيرة لتأكيد التوقيت
+                  {clinicSettings.doctorName} – متابعة وتأكيد الموعد عبر الموقع
                 </p>
               </div>
               <button
@@ -224,33 +225,48 @@ export function AppointmentRequestModal() {
                       تم إرسال طلب الموعد بنجاح
                     </h3>
                     <p className="text-sm text-[#475569] leading-relaxed">
-                      شكراً لك <strong>{submittedInfo.patientName}</strong>. تم
-                      استلام طلبك ليوم{" "}
+                      شكراً لك{" "}
+                      <strong>{submittedInfo.patientName}</strong>، تم استلام
+                      طلبك ليوم{" "}
                       <strong dir="ltr" className="tabular-nums text-[#0F172A]">
                         {submittedInfo.preferredDate}
                       </strong>{" "}
-                      الساعة{" "}
-                      <strong className="tabular-nums text-[#0F172A]">
-                        {formatPreferredTimeLabel(submittedInfo.preferredTime)}
-                      </strong>
-                      ، وستتصل بك السكرتيرة على الرقم{" "}
+                      على الساعة{" "}
+                      <strong dir="ltr" className="tabular-nums text-[#0F172A]">
+                        {submittedInfo.preferredTime}
+                      </strong>{" "}
+                      (توقيت تقديري). يمكنك متابعة حالة طلبك وتأكيد موعدك عبر
+                      صفحة «تتبّع حالة موعدك» باستخدام رقم هاتفك{" "}
                       <strong dir="ltr" className="tabular-nums text-[#0F172A]">
                         {submittedInfo.phone}
-                      </strong>{" "}
-                      قريباً لتأكيد الموعد.
+                      </strong>
+                      .
                     </p>
                   </div>
-                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 text-xs text-[#475569]">
-                    ملاحظة: طلب الموعد لا يُدرج في الطابور اليومي المباشر إلا بعد
-                    موافقة السكرتيرة وتأكيد حضورك للعيادة.
+                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 text-xs text-[#475569] leading-relaxed">
+                    ملاحظة: التوقيت الذي اخترته تقديري وقد يتغيّر، ولا يُدرج
+                    الموعد في الطابور اليومي المباشر إلا بعد تأكيد حضورك في
+                    العيادة.
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleClose}
-                    className="w-full rounded-2xl bg-[#0F172A] hover:bg-[#0D9488] text-white font-heading font-bold py-3 text-sm transition cursor-pointer"
-                  >
-                    حسناً، إغلاق
-                  </button>
+                  <div className="flex flex-col sm:flex-row items-stretch gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClose();
+                        router.push("/my-appointments");
+                      }}
+                      className="flex-1 rounded-2xl bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading font-bold py-3 px-4 text-sm shadow-md shadow-[#0D9488]/20 transition cursor-pointer whitespace-nowrap"
+                    >
+                      تتبّع حالة موعدي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClose}
+                      className="sm:w-auto rounded-2xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] border border-slate-200 font-heading font-bold py-3 px-5 text-sm transition cursor-pointer whitespace-nowrap"
+                    >
+                      حسناً، إغلاق
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
@@ -411,7 +427,7 @@ export function AppointmentRequestModal() {
 
                   <p className="text-[11px] text-[#64748B] leading-relaxed bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
                     هذا الطلب مبدئي ولا يدخل في عداد الطابور المباشر إلا بعد
-                    اتصال السكرتيرة وتأكيد موعدك.
+                    تأكيد موعدك وحضورك في العيادة.
                   </p>
 
                   <button

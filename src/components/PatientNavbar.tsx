@@ -22,7 +22,7 @@ export function PatientNavbar() {
     { href: "/#specialties", label: "التخصصات", match: false },
     {
       href: "/my-appointments",
-      label: "تتبع دورك",
+      label: "تتبع حالة الموعد",
       match: pathname === "/my-appointments",
     },
     { href: "/#contact", label: "التواصل والموقع", match: false },
@@ -30,7 +30,7 @@ export function PatientNavbar() {
 
   return (
     <header className="no-print sticky top-0 z-40 w-full px-3 sm:px-6 pt-3">
-      <div className="max-w-7xl mx-auto rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 shadow-[0_8px_32px_-12px_rgba(15,23,42,0.09)] px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 shadow-[0_8px_32px_-12px_rgba(15,23,42,0.09)] px-3.5 sm:px-5 lg:px-6 py-3 flex items-center justify-between gap-2.5 lg:gap-3">
         <Link
           href="/"
           className="flex items-center gap-3 group shrink-0 py-0.5"
@@ -65,14 +65,14 @@ export function PatientNavbar() {
 
         <nav
           aria-label="التنقل الرئيسي"
-          className="hidden lg:flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-full border border-slate-200/70"
+          className="hidden lg:flex items-center gap-1 bg-slate-100/80 p-1 rounded-full border border-slate-200/70 shrink-0"
         >
           {navLinks.map((item) => (
             <Link
               key={item.href + item.label}
               href={item.href}
               aria-current={item.match ? "page" : undefined}
-              className={`relative px-4 py-1.5 rounded-full text-xs sm:text-sm font-semibold transition-colors ${
+              className={`relative px-3 xl:px-4 py-1.5 rounded-full text-xs xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 item.match
                   ? "bg-[#0F172A] text-white shadow-xs"
                   : "text-[#475569] hover:text-[#0F172A]"
@@ -83,9 +83,9 @@ export function PatientNavbar() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
           <span
-            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-bold ${statusMeta.badgeClass}`}
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 ${statusMeta.badgeClass}`}
           >
             <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
             {statusMeta.shortLabel}
@@ -94,7 +94,7 @@ export function PatientNavbar() {
           <button
             type="button"
             onClick={openRequestModal}
-            className="hidden sm:inline-flex items-center gap-1.5 bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-xl transition-colors shadow-sm min-h-[40px] cursor-pointer"
+            className="hidden sm:inline-flex items-center gap-1.5 bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs xl:text-sm font-bold px-3 xl:px-3.5 py-2 rounded-xl transition-colors shadow-sm min-h-[40px] cursor-pointer whitespace-nowrap shrink-0"
           >
             <svg
               className="w-4 h-4 text-[#2DD4BF]"
