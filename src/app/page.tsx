@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
 import { PatientNavbar } from "@/components/PatientNavbar";
+import { QuickBookingCard } from "@/components/QuickBookingCard";
 import { SpecialtySvg } from "@/components/OrthoIcons";
 import {
   FadeSlideCard,
@@ -16,41 +16,46 @@ import {
   formatEstimatedWaitAR,
   formatLastUpdatedTimeDZ,
   getClinicStatusMeta,
+  getEffectiveClinicStatus,
   SPECIALTIES,
 } from "@/lib/seed-data";
-
-const Ortho3DStage = dynamic(
-  () => import("@/components/Ortho3DStage").then((m) => m.Ortho3DStage),
-  {
-    ssr: false,
-    loading: () => (
-      <div
-        className="w-full h-[460px] sm:h-[540px] md:h-[580px] rounded-[28px] glass-card border border-slate-200/80 flex flex-col items-center justify-center gap-3 text-center p-6"
-        aria-busy="true"
-        aria-label="جارٍ تحميل النموذج التشريحي ثلاثي الأبعاد"
-      >
-        <div className="w-12 h-12 rounded-full border-4 border-[#CCFBF1] border-t-[#0D9488] animate-spin" />
-        <p className="font-heading text-sm font-bold text-[#0F172A]">
-          جارٍ تجهيز النموذج التشريحي ثلاثي الأبعاد...
-        </p>
-        <span className="text-xs text-[#64748B]">
-          مفصل الركبة 3D • العمود الفقري L1–L5
-        </span>
-      </div>
-    ),
-  }
-);
 
 export default function PatientPortalHomePage() {
   const { queueMetrics, clinicSettings, openRequestModal } = useClinic();
   const [activeSpecialtyId, setActiveSpecialtyId] = useState<string>(
     SPECIALTIES[0].id
   );
+  const [bookingReason, setBookingReason] = useState<string>("");
+  const [statusTick, setStatusTick] = useState<number>(0);
+
+  useEffect(() => {
+    const t0 = window.setTimeout(() => setStatusTick(Date.now()), 0);
+    const interval = window.setInterval(() => setStatusTick(Date.now()), 60000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const activeSpecialty =
     SPECIALTIES.find((s) => s.id === activeSpecialtyId) ?? SPECIALTIES[0];
 
-  const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
+  const effectiveStatus =
+    statusTick > 0
+      ? getEffectiveClinicStatus(queueMetrics.clinicStatus, new Date(statusTick))
+      : queueMetrics.clinicStatus;
+  const statusMeta = getClinicStatusMeta(effectiveStatus);
+
+  const handleBookForSpecialty = (title: string) => {
+    setBookingReason(title);
+    const target = document.getElementById("quick-booking");
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    window.setTimeout(() => {
+      document.getElementById("qb-name")?.focus({ preventScroll: true });
+    }, 550);
+  };
   const lastUpdatedLabel = formatLastUpdatedTimeDZ(queueMetrics.lastUpdatedAt);
   const estimatedWaitText = formatEstimatedWaitAR(
     queueMetrics.estimatedWaitMinutes,
@@ -68,27 +73,16 @@ export default function PatientPortalHomePage() {
       <PatientNavbar />
 
       <main className="flex-1">
-        {/* 1. Luxury Hero Section with Interactive Three.js 3D Orthopedic Model (KEPT INTACT) */}
+        {/* 1. Luxury Hero Section with Quick Appointment Booking Card */}
         <section id="hero" className="pt-8 pb-14 sm:pt-12 sm:pb-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-            {/* Right side (RTL Start): Clinic Status + Editorial Typography + Direct Contact CTAs */}
+            {/* Right side (RTL Start): Editorial Typography + Direct Contact CTAs + Compact Queue Strip */}
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.6, ease: LUXURY_EASE }}
               className="lg:col-span-6 space-y-6"
             >
-              {/* Dynamic Live Clinic Status Badge */}
-              <div
-                className={`inline-flex items-center gap-2.5 px-4 py-2 rounded-full border text-xs sm:text-sm font-bold shadow-xs ${statusMeta.badgeClass}`}
-              >
-                <span
-                  className={`w-2.5 h-2.5 rounded-full ${statusMeta.dotClass}`}
-                  aria-hidden="true"
-                />
-                <span>حالة العيادة الآن: {statusMeta.label}</span>
-              </div>
-
               <div className="space-y-2.5">
                 <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold text-[#0F172A] leading-[1.18] flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <span>{clinicSettings.doctorName}</span>
@@ -232,14 +226,17 @@ export default function PatientPortalHomePage() {
               </div>
             </motion.div>
 
-            {/* Left side (RTL End): Interactive 3D Knee & Spine Stage — UNTOUCHED */}
+            {/* Left side (RTL End): Compact Quick Appointment Booking Card */}
             <motion.div
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.7, delay: 0.1, ease: LUXURY_EASE }}
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.6, delay: 0.08, ease: LUXURY_EASE }}
               className="lg:col-span-6"
             >
-              <Ortho3DStage />
+              <QuickBookingCard
+                selectedReason={bookingReason}
+                onReasonChange={setBookingReason}
+              />
             </motion.div>
           </div>
         </section>
@@ -260,90 +257,83 @@ export default function PatientPortalHomePage() {
             >
               <div>
                 <span className="inline-block px-3 py-1 rounded-full bg-[#CCFBF1] text-[#0F766E] text-xs font-bold mb-2">
-                  خدمات العيادة ومتابعة الطابور
+                  نبذة عن الطبيب والاختصاصات
                 </span>
                 <h2
                   id="specialties-heading"
                   className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold text-[#0F172A]"
                 >
-                  متابعة الدور المباشر وتخصصات العيادة
+                  عن العيادة وتخصصاتها الطبية
                 </h2>
               </div>
               <p className="text-sm sm:text-base text-[#475569] max-w-md">
-                يتم التسجيل مباشرة عند الاستقبال في العيادة، مع إمكانية متابعة
-                رقم الدور الحالي من هنا قبل التوجه إلى العيادة.
+                اختر أي تخصص لعرض التفاصيل، أو انتقل مباشرة لحجز موعدك خلال
+                ثوانٍ عبر بطاقة الحجز السريع.
               </p>
             </motion.div>
 
             <StaggerContainer className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Live Queue Bento Tile (4 cols) */}
+              {/* About the Doctor / Clinic Card (4 cols) — balanced replacement for redundant queue card */}
               <FadeSlideCard
-                id="live-queue"
+                id="about-doctor"
                 className="lg:col-span-4 glass-card-strong rounded-3xl p-6 flex flex-col justify-between gap-5"
               >
-                <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
-                  <div>
-                    <h3 className="font-heading text-lg sm:text-xl font-bold text-[#0F172A]">
-                      عداد الدور المباشر
+                <div className="space-y-4">
+                  {/* Placeholder Portrait Slot for Dr. Fellah Amar */}
+                  <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-gradient-to-br from-[#F0FDFA] via-white to-slate-100 aspect-[4/3] flex flex-col items-center justify-center text-center p-4">
+                    <span className="w-20 h-20 rounded-full bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shadow-inner mb-3">
+                      <svg
+                        className="w-10 h-10"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="12" cy="8" r="4" />
+                        <path d="M5 20a7 7 0 0 1 14 0" />
+                      </svg>
+                    </span>
+                    <strong className="font-heading text-base font-extrabold text-[#0F172A]">
+                      {clinicSettings.doctorName}
+                    </strong>
+                    <span className="text-[11px] font-semibold text-[#0F766E] mt-0.5">
+                      مساحة مخصّصة لصورة الطبيب
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#CCFBF1] text-[#0F766E] text-[11px] font-bold">
+                      عن الطبيب والعيادة
+                    </span>
+                    <h3 className="font-heading text-lg font-extrabold text-[#0F172A]">
+                      {clinicSettings.doctorName} — {clinicSettings.subspecialty}
                     </h3>
-                    <p className="text-xs text-[#475569]">
-                      محدّث تلقائياً حسب طابور اليوم
+                    <p className="text-sm text-[#475569] leading-relaxed">
+                      تكفّل طبي وجراحي دقيق بأمراض العظام والمفاصل والعمود
+                      الفقري والجراحة بالمنظار في ولاية سطيف، باستخدام أحدث
+                      الوسائل التشخيصية والعلاجية لمرافقة المريض حتى التعافي
+                      التام.
                     </p>
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold shrink-0 ${statusMeta.badgeClass}`}
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`}
-                      aria-hidden="true"
-                    />
-                    {statusMeta.shortLabel}
-                  </span>
+
+                  <ul className="space-y-2 text-xs font-semibold text-[#334155] pt-1">
+                    <li className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488] shrink-0" />
+                      <span>تشخيص شامل ومتابعة فردية لكل حالة</span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488] shrink-0" />
+                      <span>حي لمرارسة، قرب فندق زيدان — سطيف</span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488] shrink-0" />
+                      <span>متابعة وتأكيد المواعيد مباشرة عبر الموقع</span>
+                    </li>
+                  </ul>
                 </div>
-
-                {/* Two Balanced Queue Tracker Cards (No Exam Room) */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4 sm:p-5 text-center">
-                    <span className="text-xs font-semibold text-[#475569] block">
-                      في قاعة الانتظار الآن
-                    </span>
-                    <strong className="font-heading text-3xl font-extrabold text-[#0F172A] tabular-nums block mt-2">
-                      {queueMetrics.waitingCount}
-                    </strong>
-                    <span className="text-[11px] text-[#64748B] block mt-1">
-                      {queueMetrics.waitingCount === 0
-                        ? "لا يوجد انتظار"
-                        : "مريض في الانتظار"}
-                    </span>
-                  </div>
-
-                  <div className="bg-[#F8FAFC] border border-slate-200/80 rounded-2xl p-4 sm:p-5 text-center">
-                    <span className="text-xs font-semibold text-[#475569] block">
-                      الانتظار التقديري
-                    </span>
-                    <strong
-                      className={`font-heading font-extrabold text-[#0D9488] tabular-nums block mt-2 leading-tight ${
-                        queueMetrics.waitingCount === 0 ||
-                        queueMetrics.estimatedWaitMinutes <= 0
-                          ? "text-xl sm:text-2xl"
-                          : "text-2xl sm:text-3xl"
-                      }`}
-                    >
-                      {estimatedWaitText}
-                    </strong>
-                    <span className="text-[11px] text-[#64748B] block mt-1">
-                      {queueMetrics.waitingCount === 0
-                        ? "متاح الآن"
-                        : "تقدير تقريبي"}
-                    </span>
-                  </div>
-                </div>
-
-                {lastUpdatedLabel && (
-                  <p className="text-[11px] font-semibold text-[#64748B] text-center tabular-nums">
-                    آخر تحديث للأرقام: {lastUpdatedLabel}
-                  </p>
-                )}
 
                 <Link
                   href="/my-appointments"
@@ -400,23 +390,43 @@ export default function PatientPortalHomePage() {
                   })}
                 </div>
 
-                {/* Selected Specialty Description Strip (no booking button) */}
-                <div className="glass-card-strong rounded-3xl p-5 sm:p-6 space-y-1.5">
-                  <span className="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#CCFBF1] text-[#0F766E]">
-                    نبذة عن التخصص
-                  </span>
-                  <h3 className="font-heading text-lg font-bold text-[#0F172A]">
-                    {activeSpecialty.title}
-                  </h3>
-                  <p
-                    dir="ltr"
-                    className="text-xs font-semibold text-[#0F766E] text-right"
+                {/* Selected Specialty Description Strip + Direct Quick Booking Button */}
+                <div className="glass-card-strong rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <span className="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#CCFBF1] text-[#0F766E]">
+                      نبذة عن التخصص
+                    </span>
+                    <h3 className="font-heading text-lg font-bold text-[#0F172A]">
+                      {activeSpecialty.title}
+                    </h3>
+                    <p
+                      dir="ltr"
+                      className="text-xs font-semibold text-[#0F766E] text-right"
+                    >
+                      {activeSpecialty.titleFr}
+                    </p>
+                    <p className="text-sm text-[#475569] leading-relaxed pt-1">
+                      {activeSpecialty.details}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleBookForSpecialty(activeSpecialty.title)}
+                    className="inline-flex items-center justify-center gap-2 bg-[#0D9488] hover:bg-[#0F766E] text-white font-heading text-xs sm:text-sm font-bold px-5 py-3 rounded-2xl transition-colors shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    {activeSpecialty.titleFr}
-                  </p>
-                  <p className="text-sm text-[#475569] leading-relaxed pt-1">
-                    {activeSpecialty.details}
-                  </p>
+                    <svg
+                      className="w-4 h-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="4" width="18" height="18" rx="2" />
+                      <path d="M16 2v4M8 2v4M3 10h18" strokeLinecap="round" />
+                    </svg>
+                    <span>احجز لهذا التخصص</span>
+                  </button>
                 </div>
               </FadeSlideCard>
             </StaggerContainer>
@@ -511,14 +521,6 @@ export default function PatientPortalHomePage() {
                     أوقات العمل والتواصل والموقع
                   </h2>
                 </div>
-                <span
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full border text-sm font-bold w-fit ${statusMeta.badgeClass}`}
-                >
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full ${statusMeta.dotClass}`}
-                  />
-                  {statusMeta.label}
-                </span>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -578,8 +580,8 @@ export default function PatientPortalHomePage() {
                     </p>
                   </div>
 
-                  {/* Clinic Address Card + Google Maps CTA (replaces duplicate specialties list) */}
-                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-5 space-y-4">
+                  {/* Clinic Address Card (single Google Maps button lives in the map card header) */}
+                  <div className="bg-[#F8FAFC] border border-slate-200 rounded-2xl p-5">
                     <div className="flex items-start gap-3">
                       <span className="w-11 h-11 rounded-xl bg-[#CCFBF1] text-[#0D9488] flex items-center justify-center shrink-0 mt-0.5">
                         <svg
@@ -607,14 +609,6 @@ export default function PatientPortalHomePage() {
                         </p>
                       </div>
                     </div>
-                    <a
-                      href={clinicSettings.googleMapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#0D9488] text-white font-heading text-sm sm:text-base font-bold px-5 py-3.5 rounded-2xl transition-colors shadow-sm"
-                    >
-                      <span>فتح الاتجاهات في Google Maps ↗</span>
-                    </a>
                   </div>
                 </div>
 
@@ -716,12 +710,6 @@ export default function PatientPortalHomePage() {
           <div className="flex items-center gap-6 shrink-0">
             <Link href="/my-appointments" className="hover:text-[#5EEAD4]">
               تتبع حالة الموعد
-            </Link>
-            <Link
-              href="/dashboard"
-              className="text-slate-400 hover:text-[#5EEAD4] text-xs font-semibold transition-colors"
-            >
-              دخول الإدارة
             </Link>
           </div>
         </div>
