@@ -15,6 +15,8 @@ export function AppointmentRequestModal() {
   const {
     isRequestModalOpen,
     closeRequestModal,
+    externalSubmittedRequestInfo,
+    clearRequestModalConfirmation,
     submitAppointmentRequest,
     clinicSettings,
     serverDate,
@@ -28,12 +30,14 @@ export function AppointmentRequestModal() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
-  const [submittedInfo, setSubmittedInfo] = useState<{
+  const [localSubmittedInfo, setLocalSubmittedInfo] = useState<{
     patientName: string;
     phone: string;
     preferredDate: string;
     preferredTime: string;
   } | null>(null);
+
+  const submittedInfo = localSubmittedInfo ?? externalSubmittedRequestInfo;
 
   const algiersAvailability = useMemo(() => {
     void nowTick;
@@ -89,7 +93,8 @@ export function AppointmentRequestModal() {
     closeRequestModal();
     window.setTimeout(() => {
       setErrorMsg(null);
-      setSubmittedInfo(null);
+      setLocalSubmittedInfo(null);
+      clearRequestModalConfirmation();
       setPatientName("");
       setPhone("");
       setPreferredDate("");
@@ -148,7 +153,7 @@ export function AppointmentRequestModal() {
       return;
     }
 
-    setSubmittedInfo({
+    setLocalSubmittedInfo({
       patientName: patientName.trim(),
       phone: phone.trim(),
       preferredDate,

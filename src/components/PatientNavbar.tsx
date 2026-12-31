@@ -1,19 +1,36 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { useClinic } from "@/lib/clinic-store";
-import { getClinicStatusMeta } from "@/lib/seed-data";
+import {
+  getClinicStatusMeta,
+  getEffectiveClinicStatus,
+} from "@/lib/seed-data";
 import { LUXURY_EASE } from "./MotionPrimitives";
 
 export function PatientNavbar() {
   const pathname = usePathname();
   const { clinicSettings, queueMetrics, openRequestModal } = useClinic();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [statusTick, setStatusTick] = useState<number>(0);
 
-  const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
+  useEffect(() => {
+    const t0 = window.setTimeout(() => setStatusTick(Date.now()), 0);
+    const interval = window.setInterval(() => setStatusTick(Date.now()), 60000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const effectiveStatus =
+    statusTick > 0
+      ? getEffectiveClinicStatus(queueMetrics.clinicStatus, new Date(statusTick))
+      : queueMetrics.clinicStatus;
+  const statusMeta = getClinicStatusMeta(effectiveStatus);
   const telHref = `tel:${clinicSettings.phone.replace(/\s+/g, "")}`;
   const landlineHref = `tel:${clinicSettings.landline.replace(/\s+/g, "")}`;
 
