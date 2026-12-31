@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { PatientNavbar } from "@/components/PatientNavbar";
@@ -10,6 +10,7 @@ import {
   formatEstimatedWaitAR,
   formatLastUpdatedTimeDZ,
   getClinicStatusMeta,
+  getEffectiveClinicStatus,
 } from "@/lib/seed-data";
 import {
   AppointmentRequestStatus,
@@ -51,7 +52,22 @@ export default function LiveQueueTrackerPage() {
     null
   );
 
-  const statusMeta = getClinicStatusMeta(queueMetrics.clinicStatus);
+  const [statusTick, setStatusTick] = useState<number>(0);
+
+  useEffect(() => {
+    const t0 = window.setTimeout(() => setStatusTick(Date.now()), 0);
+    const interval = window.setInterval(() => setStatusTick(Date.now()), 60000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const effectiveStatus =
+    statusTick > 0
+      ? getEffectiveClinicStatus(queueMetrics.clinicStatus, new Date(statusTick))
+      : queueMetrics.clinicStatus;
+  const statusMeta = getClinicStatusMeta(effectiveStatus);
   const lastUpdatedLabel = formatLastUpdatedTimeDZ(queueMetrics.lastUpdatedAt);
   const estimatedWaitText = formatEstimatedWaitAR(
     queueMetrics.estimatedWaitMinutes,
@@ -356,8 +372,8 @@ export default function LiveQueueTrackerPage() {
                 </span>
               )}
           </div>
-          <Link href="/dashboard" className="text-slate-400 hover:text-[#5EEAD4]">
-            دخول الإدارة
+          <Link href="/" className="text-slate-300 hover:text-[#5EEAD4]">
+            الصفحة الرئيسية
           </Link>
         </div>
       </footer>
