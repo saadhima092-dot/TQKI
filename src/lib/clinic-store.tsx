@@ -203,6 +203,19 @@ interface ClinicContextValue {
   isRequestModalOpen: boolean;
   openRequestModal: () => void;
   closeRequestModal: () => void;
+  externalSubmittedRequestInfo: {
+    patientName: string;
+    phone: string;
+    preferredDate: string;
+    preferredTime: string;
+  } | null;
+  openRequestModalWithConfirmation: (info: {
+    patientName: string;
+    phone: string;
+    preferredDate: string;
+    preferredTime: string;
+  }) => void;
+  clearRequestModalConfirmation: () => void;
   submitAppointmentRequest: (input: {
     patientName: string;
     phone: string;
@@ -246,8 +259,33 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [selectedQueueDate, setSelectedQueueDate] = useState("");
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
+  const [externalSubmittedRequestInfo, setExternalSubmittedRequestInfo] =
+    useState<{
+      patientName: string;
+      phone: string;
+      preferredDate: string;
+      preferredTime: string;
+    } | null>(null);
 
-  const openRequestModal = useCallback(() => setIsRequestModalOpen(true), []);
+  const openRequestModal = useCallback(() => {
+    setExternalSubmittedRequestInfo(null);
+    setIsRequestModalOpen(true);
+  }, []);
+  const openRequestModalWithConfirmation = useCallback(
+    (info: {
+      patientName: string;
+      phone: string;
+      preferredDate: string;
+      preferredTime: string;
+    }) => {
+      setExternalSubmittedRequestInfo(info);
+      setIsRequestModalOpen(true);
+    },
+    []
+  );
+  const clearRequestModalConfirmation = useCallback(() => {
+    setExternalSubmittedRequestInfo(null);
+  }, []);
   const closeRequestModal = useCallback(() => setIsRequestModalOpen(false), []);
 
   const applyPublicPayload = useCallback((data: PublicClinicPayload) => {
@@ -767,6 +805,9 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         isRequestModalOpen,
         openRequestModal,
         closeRequestModal,
+        externalSubmittedRequestInfo,
+        openRequestModalWithConfirmation,
+        clearRequestModalConfirmation,
         submitAppointmentRequest,
         updateAppointmentRequest,
         deleteAppointmentRequest,

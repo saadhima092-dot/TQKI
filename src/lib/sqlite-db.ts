@@ -560,6 +560,41 @@ async function initializeSchemaAndSeed(client: Client): Promise<void> {
         [nowIso]
       );
     }
+
+    // Zoom map embed closely onto Cité Lemrarsa near Hotel Zidane, Sétif
+    const mapPinInitRow = await qGet<{ value_json: string }>(
+      client,
+      "SELECT value_json FROM clinic_settings WHERE key = 'settings_map_pin_2026'"
+    );
+    if (!mapPinInitRow) {
+      const nowIso = new Date().toISOString();
+      const curRow = await qGet<{ value_json: string }>(
+        client,
+        "SELECT value_json FROM clinic_settings WHERE key = 'general'"
+      );
+      if (curRow) {
+        const cur = JSON.parse(curRow.value_json) as Partial<ClinicSettings>;
+        const updated: ClinicSettings = {
+          ...DEFAULT_CLINIC_SETTINGS,
+          ...cur,
+          googleMapsEmbedUrl: DEFAULT_CLINIC_SETTINGS.googleMapsEmbedUrl,
+        };
+        await qRun(
+          client,
+          "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('general', ?, ?, ?)",
+          [
+            JSON.stringify(updated),
+            updated.enableProfitTracking !== false ? 1 : 0,
+            nowIso,
+          ]
+        );
+      }
+      await qRun(
+        client,
+        "INSERT OR REPLACE INTO clinic_settings (key, value_json, enable_profit_tracking, updated_at) VALUES ('settings_map_pin_2026', 'true', 1, ?)",
+        [nowIso]
+      );
+    }
   }
 }
 
@@ -3138,7 +3173,7 @@ export async function createAppointmentRequestInDb(input: {
   }
   if (!PREFERRED_TIME_SLOT_VALUES.has(preferredTime)) {
     throw new Error(
-      "الوقت المختار خارج أوقات المواعيد المتاحة (من 09:00 صباحاً حتى 18:00 مساءً)."
+      "الوقت المختار خارج أوقات المواعيد المتاحة (من 09:00 صباحاً حتى 17:30، باستثناء استراحة الغداء 12:30–13:30)."
     );
   }
 
@@ -3152,7 +3187,7 @@ export async function createAppointmentRequestInDb(input: {
   if (preferredDate === todayAlgiers) {
     const slotMinutes = timeSlotToMinutes(preferredTime);
     if (slotMinutes <= nowMinutesAlgiers) {
-      if (nowMinutesAlgiers >= 18 * 60) {
+      if (nowMinutesAlgiers >= 17 * 60 + 30) {
         throw new Error("انتهت أوقات الحجز لهذا اليوم، يرجى اختيار يوم آخر.");
       }
       throw new Error(
@@ -3223,6 +3258,32 @@ export async function updateAppointmentRequestStatusInDb(
 export async function deleteAppointmentRequestInDb(id: string): Promise<void> {
   const db = await ensureDb();
   await qRun(db, "DELETE FROM appointment_requests WHERE id = ?", [id]);
+}
+
+export async function getBookedTimeSlotsForDateInDb(
+  preferredDate: string
+): Promise<string[]> {
+  const cleaned = preferredDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    throw new Error("صيغة التاريخ غير صالحة.");
+  }
+
+  const db = await ensureDb();
+  const rows = await qAll<{ preferred_time: string }>(
+    db,
+    `SELECT DISTINCT preferred_time
+     FROM appointment_requests
+     WHERE preferred_date = ?
+       AND status IN ('pending', 'confirmed', 'converted_to_queue')
+       AND preferred_time IS NOT NULL
+       AND preferred_time != ''`,
+    [cleaned]
+  );
+
+  return rows
+    .map((r) => String(r.preferred_time).trim())
+    .filter((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t))
+    .sort();
 }
 
 export async function lookupAppointmentRequestsByPhoneInDb(

@@ -16,7 +16,7 @@ export const DEFAULT_CLINIC_SETTINGS: ClinicSettings = {
   workingHoursFriday: "الجمعة: عطلة رسمية (مغلق)",
   googleMapsUrl: "https://maps.app.goo.gl/aznysgqTThGUU8Hn6",
   googleMapsEmbedUrl:
-    "https://www.openstreetmap.org/export/embed.html?bbox=5.385%2C36.178%2C5.442%2C36.205&layer=mapnik&marker=36.1911%2C5.4137",
+    "https://www.openstreetmap.org/export/embed.html?bbox=5.4085%2C36.1977%2C5.4175%2C36.2033&layer=mapnik&marker=36.20051%2C5.41301",
   currency: "دج",
   controlWindowDays: 15,
   avgMinutesPerVisit: 15,
@@ -252,9 +252,6 @@ export const PREFERRED_TIME_SLOTS: Array<{ value: string; label: string }> = [
   { value: "11:00", label: "11:00 صباحاً" },
   { value: "11:30", label: "11:30 صباحاً" },
   { value: "12:00", label: "12:00 ظهراً" },
-  { value: "12:30", label: "12:30 ظهراً" },
-  { value: "13:00", label: "13:00" },
-  { value: "13:30", label: "13:30" },
   { value: "14:00", label: "14:00" },
   { value: "14:30", label: "14:30" },
   { value: "15:00", label: "15:00" },
@@ -263,7 +260,6 @@ export const PREFERRED_TIME_SLOTS: Array<{ value: string; label: string }> = [
   { value: "16:30", label: "16:30" },
   { value: "17:00", label: "17:00" },
   { value: "17:30", label: "17:30" },
-  { value: "18:00", label: "18:00" },
 ];
 
 export const PREFERRED_TIME_SLOT_VALUES = new Set(
@@ -386,12 +382,26 @@ export function formatLastUpdatedTimeDZ(
   }
 }
 
+export function getEffectiveClinicStatus(
+  manualStatus: ClinicSettings["clinicStatus"],
+  now: Date = new Date()
+): ClinicSettings["clinicStatus"] {
+  const { dateISO, minutes } = getNowAlgiersDateAndMinutes(now);
+  const [y, m, d] = dateISO.split("-").map(Number);
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  // Friday (5), before 09:00, or at/after 18:00 Algeria time => automatically closed
+  if (dayOfWeek === 5 || minutes < 9 * 60 || minutes >= 18 * 60) {
+    return "closed";
+  }
+  return manualStatus;
+}
+
 export function getClinicStatusMeta(status: ClinicSettings["clinicStatus"]) {
   switch (status) {
     case "open":
       return {
         label: "مفتوحة الآن",
-        shortLabel: "مفتوحة",
+        shortLabel: "مفتوحة الآن",
         badgeClass: "bg-[#CCFBF1] text-[#0F766E] border-[#0D9488]/30",
         dotClass: "bg-[#0D9488] animate-pulse",
       };
@@ -405,8 +415,8 @@ export function getClinicStatusMeta(status: ClinicSettings["clinicStatus"]) {
     case "closed":
     default:
       return {
-        label: "مغلقة",
-        shortLabel: "مغلقة",
+        label: "مغلقة الآن",
+        shortLabel: "مغلقة الآن",
         badgeClass: "bg-rose-100 text-rose-800 border-rose-300",
         dotClass: "bg-rose-600",
       };
